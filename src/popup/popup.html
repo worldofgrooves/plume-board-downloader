@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Plume Board Downloader</title>
+<link rel="stylesheet" href="../ui/theme.css">
+<link rel="stylesheet" href="popup.css">
+<body>
+  <header class="pop-head">
+    <div class="brand">
+      <div class="brand-mark">PLM</div>
+      <div>
+        <h1 class="brand-name">Board Downloader</h1>
+        <div class="brand-sub">Made by Plume</div>
+      </div>
+    </div>
+    <button id="openOptions" class="btn-ghost btn-sm" title="Settings">Settings</button>
+  </header>
+
+  <main class="pop-body">
+    <section id="contextCard" class="card">
+      <div class="spread">
+        <div class="ctx-what">
+          <div id="ctxKind" class="pill">Detecting…</div>
+          <div id="ctxLabel" class="ctx-label">Reading this tab</div>
+        </div>
+        <div id="ctxCount" class="stat" hidden><b>—</b><span>pins</span></div>
+      </div>
+      <p id="ctxNote" class="hint" hidden></p>
+    </section>
+
+    <section id="jobCard" class="card" hidden>
+      <div class="spread">
+        <strong id="jobStatus" role="status">Working…</strong>
+        <span id="jobPct" class="mono muted"></span>
+      </div>
+      <div class="bar" id="jobBar"><i></i></div>
+      <div class="spread job-stats">
+        <span id="jobDetail" class="hint"></span>
+        <div class="row">
+          <button id="resumeBtn" class="btn-sm btn-primary" hidden>Resume</button>
+          <button id="cancelBtn" class="btn-sm">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="quick">
+      <div class="field">
+        <div class="field-label">Save as</div>
+        <select id="outputMode">
+          <option value="files">Individual files in a folder</option>
+          <option value="zip">Single ZIP archive</option>
+        </select>
+      </div>
+      <div class="opts">
+        <label class="check"><input type="checkbox" id="includeVideos"> <span>Include videos</span></label>
+        <label class="check"><input type="checkbox" id="writeCsv"> <span>Export CSV metadata</span></label>
+        <label class="check"><input type="checkbox" id="skipExisting"> <span>Skip pins already downloaded</span></label>
+      </div>
+      <div class="field limit">
+        <div class="field-label">Limit</div>
+        <div class="row">
+          <input type="number" id="maxPins" min="0" step="25" placeholder="0">
+          <span class="hint nowrap">0 = everything</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button id="downloadBtn" class="btn-primary">Download all</button>
+      <button id="reviewBtn">Review &amp; select…</button>
+    </div>
+
+    <p id="errorBox" class="err-box" role="alert" hidden></p>
+  </main>
+
+  <footer class="pop-foot">
+    <span class="muted">No pin limits. Not affiliated with Pinterest.</span>
+    <a href="#" id="openManager">Manager</a>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

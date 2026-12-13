@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Plume Board Downloader</title>
+<link rel="stylesheet" href="../ui/theme.css">
+<link rel="stylesheet" href="manager.css">
+<body>
+<header class="mg-head">
+  <div class="brand">
+    <div class="brand-mark">PLM</div>
+    <div>
+      <h1 class="brand-name">Board Downloader</h1>
+      <div class="brand-sub" id="headTarget">No board loaded</div>
+    </div>
+  </div>
+  <div class="row">
+    <button id="newBtn" class="btn-sm">New download…</button>
+    <button id="settingsBtn" class="btn-ghost btn-sm">Settings</button>
+  </div>
+</header>
+
+<section class="mg-status card" id="statusCard">
+  <div class="spread">
+    <div>
+      <strong id="statusText" role="status">Ready</strong>
+      <div class="hint" id="statusDetail"></div>
+    </div>
+    <div class="row stats">
+      <div class="stat"><b id="sCollected">0</b><span>pins</span></div>
+      <div class="stat"><b id="sAssets">0</b><span>files</span></div>
+      <div class="stat"><b id="sDone">0</b><span>saved</span></div>
+      <div class="stat"><b id="sBytes">0 B</b><span>size</span></div>
+      <button id="resumeBtn" class="btn-sm btn-primary" hidden>Resume</button>
+      <button id="cancelBtn" class="btn-sm" hidden>Cancel</button>
+    </div>
+  </div>
+  <div class="bar" id="bar"><i></i></div>
+</section>
+
+<p id="errorBox" class="err-box" role="alert" hidden></p>
+
+<section class="mg-toolbar" id="toolbar" hidden>
+  <div class="row wrap">
+    <div class="seg" role="radiogroup" aria-label="Filter by type">
+      <button data-filter="all" class="on" role="radio" aria-checked="true">All</button>
+      <button data-filter="image" role="radio" aria-checked="false">Images</button>
+      <button data-filter="video" role="radio" aria-checked="false">Video</button>
+    </div>
+    <input type="search" id="search" class="search" placeholder="Filter by title or description…" aria-label="Filter pins by title or description">
+    <select id="sort" class="sort-select" aria-label="Sort pins">
+      <option value="board">Board order</option>
+      <option value="title">Title A–Z</option>
+      <option value="largest">Largest first</option>
+      <option value="newest">Newest first</option>
+    </select>
+    <span class="divider"></span>
+    <button id="selAll" class="btn-sm">Select all</button>
+    <button id="selNone" class="btn-sm">None</button>
+    <button id="selInvert" class="btn-sm">Invert</button>
+    <span class="pill" id="selCount" role="status" aria-live="polite">0 selected</span>
+  </div>
+  <div class="row wrap">
+    <label class="field-label" for="mode">Output</label>
+    <select id="mode" class="mode-select">
+      <option value="files">Files in a folder</option>
+      <option value="zip">ZIP archive</option>
+      <option value="pdf">PDF document</option>
+      <option value="print">Print sheet</option>
+    </select>
+    <button id="goBtn" class="btn-primary">Download selected</button>
+  </div>
+</section>
+
+<main id="grid" class="mg-grid" role="group" aria-label="Collected pins — space or enter toggles, arrow keys move, shift extends"></main>
+
+<section id="empty" class="mg-empty">
+  <h2>Nothing loaded yet</h2>
+  <p class="muted">Open a Pinterest board, section, profile or search, then click the extension.</p>
+  <button id="emptyNew" class="btn-primary">Use the current Pinterest tab</button>
+</section>
+
+<section id="failures" class="card mg-failures" hidden>
+  <div class="spread">
+    <strong id="failTitle">Failed downloads</strong>
+    <button id="retryBtn" class="btn-sm">Retry failed</button>
+  </div>
+  <ul id="failList" class="fail-list"></ul>
+</section>
+
+<footer class="mg-credit">Designed and built by <a href="https://madebyplume.com" target="_blank" rel="noopener">Made by Plume</a></footer>
+
+<script type="module" src="manager.js"></script>
+</body>
+</html>

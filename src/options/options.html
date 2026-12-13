@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Settings — Plume Board Downloader</title>
+<link rel="stylesheet" href="../ui/theme.css">
+<link rel="stylesheet" href="options.css">
+<body>
+<header class="op-head">
+  <div class="brand">
+    <div class="brand-mark">PLM</div>
+    <div>
+      <h1 class="brand-name">Board Downloader</h1>
+      <div class="brand-sub">Settings</div>
+    </div>
+  </div>
+  <span id="savedFlag" class="pill pill-ok" role="status" aria-live="polite" hidden>Saved</span>
+</header>
+
+<div id="welcome" class="card welcome" hidden>
+  <h2>You're set up.</h2>
+  <p class="muted">Open any Pinterest board, section, profile or search, then click the extension icon.
+  Every pin downloads at original resolution — there are no limits to unlock.</p>
+</div>
+
+<main class="op-grid">
+  <section class="card">
+    <h3>Files &amp; naming</h3>
+    <div class="field">
+      <div class="field-label">Download folder</div>
+      <input type="text" id="rootFolder" placeholder="PLM Pinterest">
+      <p class="hint">Created inside your browser's Downloads folder. Leave blank to put each board's folder straight into Downloads.</p>
+    </div>
+    <div class="field">
+      <div class="field-label">Sub-folder per download</div>
+      <input type="text" id="folderTemplate" placeholder="{board}">
+    </div>
+    <div class="field">
+      <div class="field-label">File name</div>
+      <input type="text" id="nameTemplate" placeholder="{index}. {title}">
+      <p class="hint" id="preview"></p>
+    </div>
+    <div class="field">
+      <div class="field-label">Number padding</div>
+      <input type="number" id="padWidth" min="1" max="6" class="narrow">
+      <p class="hint">3 → 001, 002. Keeps files in order in Finder and Explorer.</p>
+    </div>
+    <details class="tokens">
+      <summary>Available tokens</summary>
+      <ul id="tokenList"></ul>
+    </details>
+  </section>
+
+  <section class="card">
+    <h3>What to download</h3>
+    <label class="check"><input type="checkbox" id="includeImages"> <span>Images</span></label>
+    <label class="check"><input type="checkbox" id="includeVideos"> <span>Videos (MP4 where available)</span></label>
+    <label class="check"><input type="checkbox" id="includeStoryPins"> <span>Idea / story pin pages</span></label>
+    <label class="check"><input type="checkbox" id="skipHlsOnlyVideos"> <span>Skip streaming-only (HLS) videos</span></label>
+    <p class="hint">A few videos are published only as HLS streams, which can't be saved as a single file.</p>
+    <hr>
+    <label class="check"><input type="checkbox" id="dedupe"> <span>Skip duplicate images within a download</span></label>
+    <label class="check"><input type="checkbox" id="skipExisting"> <span>Skip pins downloaded in a previous run</span></label>
+    <p class="hint">Re-pull a board to collect only what's new. If you've since moved or
+    deleted the files, clear the history below or they'll be skipped again.</p>
+    <div class="row">
+      <button id="forgetLedger" class="btn-sm">Forget download history</button>
+      <span class="hint" id="ledgerCount">—</span>
+    </div>
+    <div class="field">
+      <div class="field-label">Maximum pins (0 = unlimited)</div>
+      <input type="number" id="maxPins" min="0" step="25" class="narrow">
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Metadata</h3>
+    <label class="check"><input type="checkbox" id="writeCsv"> <span>Write pins.csv alongside the images</span></label>
+    <label class="check"><input type="checkbox" id="writeJson"> <span>Write pins.json</span></label>
+    <p class="hint">Includes title, description, source link, dimensions, board, section and the original pin URL.</p>
+  </section>
+
+  <section class="card">
+    <h3>Performance</h3>
+    <div class="field">
+      <div class="field-label">Simultaneous downloads</div>
+      <input type="number" id="concurrency" min="1" max="12" class="narrow">
+      <p class="hint">4 is a good balance. Higher can trip Pinterest's rate limiting.</p>
+    </div>
+    <div class="field">
+      <div class="field-label">Delay between page requests (ms)</div>
+      <input type="number" id="requestDelayMs" min="0" max="5000" step="50" class="narrow">
+    </div>
+    <div class="field">
+      <div class="field-label">Collection engine</div>
+      <select id="engine">
+        <option value="auto">Automatic (recommended)</option>
+        <option value="api">Pinterest data API only</option>
+        <option value="dom">Page scrolling only</option>
+      </select>
+      <p class="hint">Automatic uses the fast data API and falls back to scrolling if Pinterest changes it.</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Interface</h3>
+    <label class="check"><input type="checkbox" id="showInPageButton"> <span>Show a “Download board” button on Pinterest</span></label>
+  </section>
+</main>
+
+<footer class="op-foot">
+  <button id="resetBtn">Reset to defaults</button>
+  <span class="muted">Not affiliated with Pinterest, Inc. Downloads respect whatever your account can already see.</span>
+</footer>
+
+<script type="module" src="options.js"></script>
+</body>
+</html>

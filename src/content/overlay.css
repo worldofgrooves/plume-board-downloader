@@ -1,0 +1,55 @@
+/* In-page launcher injected on Pinterest.
+   Every property is !important and the element is isolated, because Pinterest's
+   own global styles would otherwise reach in and restyle it. */
+
+#plm-dl-launcher {
+  all: initial !important;
+  position: fixed !important;
+  right: 20px !important;
+  bottom: 20px !important;
+  z-index: 2147483000 !important;
+
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 11px 17px !important;
+
+  font-family: ui-sans-serif, -apple-system, "SF Pro Text", "Segoe UI", system-ui, sans-serif !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  letter-spacing: -0.01em !important;
+  color: #ffffff !important;
+
+  background: #a8321f !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  box-shadow: 0 2px 6px rgba(0,0,0,.18), 0 10px 28px rgba(0,0,0,.20) !important;
+  cursor: pointer !important;
+  transition: transform .14s ease, box-shadow .14s ease, background .14s ease !important;
+}
+
+#plm-dl-launcher::before {
+  content: "" !important;
+  width: 13px !important;
+  height: 13px !important;
+  flex: none !important;
+  background-color: #ffffff !important;
+  /* download glyph, matching the extension icon */
+  -webkit-mask: no-repeat center / contain
+    url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M11 3h2v9.2l3.1-3.1 1.4 1.4L12 16 6.5 10.5l1.4-1.4L11 12.2V3zM4 19h16v2H4z"/></svg>');
+  mask: no-repeat center / contain
+    url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M11 3h2v9.2l3.1-3.1 1.4 1.4L12 16 6.5 10.5l1.4-1.4L11 12.2V3zM4 19h16v2H4z"/></svg>');
+}
+
+#plm-dl-launcher:hover {
+  background: #932b1a !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 3px 8px rgba(0,0,0,.20), 0 14px 34px rgba(0,0,0,.24) !important;
+}
+#plm-dl-launcher:active { transform: translateY(0) !important; }
+#plm-dl-launcher:focus-visible { outline: 2px solid #ffffff !important; outline-offset: 3px !important; }
+#plm-dl-launcher[disabled] { opacity: .6 !important; cursor: default !important; }
+
+@media print { #plm-dl-launcher { display: none !important; } }
+@media (prefers-reduced-motion: reduce) { #plm-dl-launcher { transition: none !important; } }

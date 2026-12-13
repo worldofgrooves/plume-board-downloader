@@ -1,0 +1,20 @@
+body { max-width: 1080px; margin: 0 auto; padding: 0 20px 48px; }
+.op-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 18px 0; margin-bottom: 16px; border-bottom: 1px solid var(--line);
+}
+.welcome { margin-bottom: 16px; border-left: 3px solid var(--accent); }
+.welcome h2 { margin-bottom: 5px; font-size: 15px; }
+.welcome p { margin: 0; }
+.op-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); align-items: start; }
+.op-grid h3 { font-size: 13px; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.narrow { width: 96px; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.tokens { margin-top: 12px; font-size: 12px; }
+.tokens summary { cursor: pointer; color: var(--ink-2); }
+.tokens ul { margin: 8px 0 0; padding-left: 16px; color: var(--ink-3); }
+.tokens code { font-family: var(--mono); color: var(--accent); }
+.op-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 11px;
+}

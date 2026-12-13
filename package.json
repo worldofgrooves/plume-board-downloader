@@ -1,0 +1,11 @@
+{
+  "name": "plm-pinterest-downloader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chrome extension: bulk-download full Pinterest boards, sections, profiles and search results.",
+  "scripts": {
+    "test": "node tests/run.js",
+    "zip": "rm -f dist/plm-pinterest-downloader.zip && mkdir -p dist && zip -r dist/plm-pinterest-downloader.zip manifest.json src icons -x '*.DS_Store'"
+  }
+}
