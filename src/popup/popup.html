@@ -45,7 +45,7 @@
 
     <section class="quick">
       <div class="field">
-        <div class="field-label">Save as</div>
+        <label class="field-label" for="outputMode">Save as</label>
         <select id="outputMode">
           <option value="files">Individual files in a folder</option>
           <option value="zip">Single ZIP archive</option>
@@ -57,7 +57,7 @@
         <label class="check"><input type="checkbox" id="skipExisting"> <span>Skip pins already downloaded</span></label>
       </div>
       <div class="field limit">
-        <div class="field-label">Limit</div>
+        <label class="field-label" for="maxPins">Limit</label>
         <div class="row">
           <input type="number" id="maxPins" min="0" step="25" placeholder="0">
           <span class="hint nowrap">0 = everything</span>

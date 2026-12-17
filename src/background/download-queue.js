@@ -3,16 +3,21 @@
 // Bytes are never routed through the extension: Chrome fetches each URL
 // straight to disk, so a 5,000-pin board costs no more memory than a 5-pin one.
 
+import { isAllowedMediaUrl } from '../common/media-url.js';
+
 /**
  * Keep the saved file's extension true to what is actually downloaded: an
  * originals PNG behind a .jpg thumbnail must not be written as .jpg.
  */
 export function syncExtension(asset, url) {
+  // `asset.url` stays the PRIMARY url for the life of the job. Overwriting it
+  // with whichever fallback was tried last meant a retry started from the
+  // bottom of the ladder instead of the true original.
+  asset.servedUrl = url;
   const m = /\.([a-z0-9]{2,5})(?:\?|$)/i.exec(String(url || '').split('#')[0]);
   if (!m) return;
   const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
   if (ext === 'm3u8' || ext === asset.ext) return;
-  asset.url = url;
   asset.ext = ext;
   if (asset.path) asset.path = asset.path.replace(/\.[a-z0-9]{2,5}$/i, `.${ext}`);
 }
@@ -157,10 +162,22 @@ export class DownloadQueue {
   }
 
   async #begin(task) {
-    await this.#resolve(task);
-    const url = task.urls[task.urlIndex];
-    syncExtension(task.asset, url);
     try {
+      await this.#resolve(task);
+      // A probe can take seconds. If the queue was cancelled while it was
+      // outstanding, starting the download now would create a file the person
+      // already cancelled — and count it.
+      if (this.cancelled) return;
+
+      const url = task.urls[task.urlIndex];
+      // Last line of defence: normalisation already filters URLs, but this is
+      // the call that spends the user's cookies and disk, so check again.
+      if (!isAllowedMediaUrl(url)) {
+        this.#fail(task, 'URL is not allowed (not an https Pinterest media file)');
+        return;
+      }
+      syncExtension(task.asset, url);
+
       const id = await chrome.downloads.download({
         url,
         filename: task.asset.path,
@@ -168,6 +185,9 @@ export class DownloadQueue {
         saveAs: false,
       });
       this.active.set(id, task);
+      // Cancelled while download() was in flight: its id was unknown to
+      // cancel(), so it would otherwise run to completion.
+      if (this.cancelled) chrome.downloads.cancel(id).catch(() => {});
       // Replay a terminal event that beat us to the registration.
       const early = this.earlyTerminal.get(id);
       if (early) {

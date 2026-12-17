@@ -1,132 +1,95 @@
-# Handoff — 5 November 2026
+# Handoff — 17 December 2026
 
-State: feature-complete against the Pin Toolbox audit, two independent code
-reviews absorbed, **254 checks across 12 suites** passing, working tree clean.
+State: feature-complete against the Pin Toolbox audit; three independent code
+reviews absorbed; **503 checks across 19 suites** passing; two real-browser
+scripts passing against live Pinterest. Working tree clean.
 
 ```bash
-npm test          # everything
-npm run zip       # package to dist/
+npm test                         # everything offline
+npm run zip                      # package to dist/
+node tools/e2e.mjs download <board-url>   # real browser, live Pinterest
+node tools/e2e-manager.mjs       # real browser: manager never shows the wrong board
 ```
 
-Install: `chrome://extensions` → Developer mode → Load unpacked → this folder.
+The two `tools/` scripts need `npm i --no-save playwright-core` and a cached
+Chrome-for-Testing build (they load the unpacked extension). Branded Chrome
+ignores `--load-extension`. In a network-sandboxed shell they must run
+unsandboxed.
 
 ---
 
-## The one thing I could never verify
+## What the third review changed
 
-Every claim in this repo was tested except one, because it needs your signed-in
-session: **a real board with sections**.
+See `docs/REVIEW.md`. In one paragraph: job state used to be global and recovery
+leaned on a cross-run download history, which let resume skip files that were
+never saved to the current folder, let two jobs overwrite each other, and let a
+profile's metadata land in the wrong board's folder. Every job now owns a manifest
+and a per-job done/failed record; every long-running flow checks it still owns the
+job; manifests are per folder; incomplete crawls are reported, never "done".
 
-Pinterest excludes section pins from the board feed by default
-(`filter_section_pins: true`), so a downloader that ignores sections silently
-loses most of a well-organised board. The code fetches them separately and it is
-covered by mocks, but mocks are my own assumptions reflected back.
-
-**Five-minute check:** run one sectioned board and compare the pin count
-Pinterest shows against the files you get. That single number validates the
-section path. If it is short, the place to look is `crawlBoard` in
-`src/content/content.js` — specifically `listSections` and `crawlSectionPins`.
-
-Also unverified for the same reason: secret boards, and your own profile's
-board list.
+The most useful lesson: **the real-browser script found a bug the review and the
+unit tests both missed** — the manager page was mistaken for the Pinterest tab
+because a URL check searched the whole string. Keep running `tools/e2e*.mjs`
+after changes to the worker or manager.
 
 ---
-
-## Verified in a real browser — 8 December 2026
-
-The packaged extension was loaded into Chrome for Testing and driven end to end
-(`tools/e2e.mjs`). Results against live Pinterest, logged out:
-
-- Extension and service worker load; content script injects; launcher shows.
-- `westelm/bedding` (4 sections): 452 pins collected in ~20s = 354 board-feed
-  pins + 98 section pins, zero overlap by pin ID — the section path is right.
-  Pinterest's own pin count (352) excludes section pins.
-- `pinterest/official-news`: 58/58 files saved, 0 failed, 65 MB, named
-  `PLM Pinterest/Official news/001. Title.jpg`, every file's extension matches
-  its real content (JPG, PNG, GIF, MP4), `pins.csv` has a row per file.
-- Fixed from this run: when the same image sits at board level and in a
-  section, dedupe kept the board copy and dropped the section label. It now
-  keeps the label.
-
-Still unverified: secret boards (need a signed-in session).
 
 ## What is open, in the order I would do it
 
-### 1. Job serialisation (correctness, moderate effort)
-Starting a second job while one runs lets the first job's tail write its result
-onto the second — including `closeOffscreen()`, which kills the new job's
-keepalive mid-crawl. `job` and `queue` are module globals that every entry point
-mutates freely.
+### 1. Ledger storage (performance, moderate effort)
+The cross-run download history is one object rewritten whole on every flush.
+Serialising it fixed lost updates and batching cut the cost, but at tens of
+thousands of entries each flush is megabytes. Move it to IndexedDB with
+per-signature writes. Only skip-existing depends on it now.
 
-Fix: mint a token per job, capture it in the queue callbacks and in
-`runDownloads`' tail, and make every write a no-op when the token is stale.
-Reject a `START_JOB` that arrives while one is running, or cancel the first
-cleanly including its crawl (today `startJob` cancels the download queue but
-leaves the old crawl hammering Pinterest's endpoints).
+### 2. Run the new code against a real secret board
+Everything was verified on public boards in an isolated browser, and the API path
+was exercised against a signed-in account's boards earlier, secret ones included.
+The *new* code has not run against a secret board. Do one board and one profile,
+then check: the folder name, `pins.csv` beside the files, and no **Incomplete**
+warning.
 
-Single-user, single-tab usage does not hit this. Two manager tabs does.
+### 3. A board folder nested inside a second folder of the same name
+Seen once, on one machine: files landed in `<root>/<Board>/<Board>/`. No code path
+produces it and it did not recur. If it happens again, note the **Settings →
+Sub-folder per download** value at the time.
 
-### 2. Alternate-URL extension (small, visible)
-`asset.path` and `asset.ext` are fixed before download. When a `.jpg` 404s and
-the `.png` alternate succeeds, a PNG is written to `001. Title.jpg` and an
-animated GIF loses its association. `DownloadQueue#begin` should rewrite the
-path's extension when `urlIndex > 0` and record which URL actually served.
-
-### 3. Sidecar on resume and retry (small, matters for your workflow)
-`writeSidecars` always writes `pins.csv` with `conflictAction: 'overwrite'`
-using only the current run's assets. Resume a 1,000-file job at 600 and the
-400-row CSV replaces the 1,000-row one. The CSV also lists assets that failed,
-asserting files that are not on disk. Merge against the existing manifest, and
-either filter failures or add an outcome column.
-
-### 4. `maxPins` means two different things (small)
-The crawler caps on **pins**; `startJob` then slices on **assets**. One pin can
-be several assets, so a carousel-heavy board capped at 50 collects 50 pins and
-keeps ~50 files covering roughly 12 of them. Also `crawlBoard` spends the cap
-per section rather than sharing a budget — the fix already applied to
-`crawlProfile` was never carried across.
-
-### 5. Host allowlist (defence in depth)
-The DOM-harvest engine matches `img[src*="pinimg.com"]`, a substring test, so a
-URL merely *containing* that string is harvested and handed to
-`chrome.downloads`. The API engine is equally unvalidated. In normal use this
-shows up as junk files mixed into a board; the hardening is a real host check in
-`pin-model` plus an assert in `DownloadQueue#begin`.
+### 4. Manager ZIP without a file picker
+Below 1,000 files it is still built in memory. Fine in practice; streaming only
+would be tidier.
 
 ---
 
 ## Things deliberately not done
 
-- **Transmuxing HLS to MP4.** Pinterest serves MPEG-TS segments; concatenating
-  them gives a valid `.ts` that plays in VLC/IINA and remuxes losslessly with
+- **Transmuxing HLS to MP4.** Pinterest serves MPEG-TS; concatenating segments
+  gives a valid `.ts` that plays in VLC/IINA and remuxes losslessly with
   `ffmpeg -i in.ts -c copy out.mp4`. Real transmuxing means parsing PES packets
-  and rebuilding a container — a library's worth of work, easy to get subtly
-  wrong. Verified end to end: ffprobe decodes the output as h264 720x1080 + aac.
-- **`skipExisting` defaulting on.** A stale ledger (files moved or deleted)
-  would silently produce an incomplete download. Duplicates are visible and
-  harmless; a silent gap is not. Off by default, count always reported,
-  resettable in Settings.
-- **Masonry / `object-fit: contain`.** The grid hard-crops to 3:4. For choosing
-  which pins to keep, that arguably fights the task — but it is a design call,
-  so it is yours.
+  and rebuilding a container.
+- **`skipExisting` on by default.** A stale history would silently produce an
+  incomplete download. Off by default, count always reported, resettable.
+- **Masonry / `object-fit: contain`.** The grid crops to 3:4. For choosing pins
+  that arguably fights the task — a design call, so it is yours.
+- **A combined cross-board manifest for profile downloads.** Per-folder only, so
+  sharing one board's folder can never expose another board's names.
 
 ---
 
 ## Where things live
 
 ```
-src/common/     context (URL -> target), pin-model (normalise), filename,
-                ledger (what's been saved), hls, pdf, export, settings
+src/common/     context (URL -> target, isPinterestUrl), pin-model, filename,
+                ledger, bitset, media-url (the URL allowlist), hls, pdf, export
 src/content/    page transport: resource API client + DOM-harvest fallback
-src/background/ service worker, download queue
-src/offscreen/  ZIP writer, HLS stitching, CSV/JSON blobs
-src/manager/    windowed grid, ZIP/PDF/print
+src/background/ service worker (job ownership), download queue
+src/offscreen/  ZIP writer, HLS stitching, CSV/JSON blobs, keepalive pings
+src/manager/    windowed grid, asset-store (job binding), export-helpers
 docs/AUDIT.md   the Pin Toolbox competitive audit + protocol findings
-docs/REVIEW.md  both code-audit rounds, with measurements
+docs/REVIEW.md  all three code-audit rounds
+tests/          19 suites; worker-harness.mjs is a scriptable Chrome stub
 ```
 
-The fragile layer is `src/content/content.js`: it depends on Pinterest's
-undocumented `/resource/` endpoints. If Pinterest changes them, the DOM-harvest
-fallback keeps images working but loses video, metadata and section awareness.
-`tests/fixtures/live-board.json` holds 50 real pins captured from a live board;
-`tests/live-fixture.test.mjs` is the regression net over the whole data pipeline.
+The fragile layer is still `src/content/content.js`: it depends on Pinterest's
+undocumented `/resource/` endpoints. If they change, the DOM-harvest fallback
+keeps images working but loses video, metadata and section awareness — and now
+says so instead of reporting success.

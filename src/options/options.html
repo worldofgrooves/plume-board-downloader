@@ -26,21 +26,21 @@
   <section class="card">
     <h3>Files &amp; naming</h3>
     <div class="field">
-      <div class="field-label">Download folder</div>
+      <label class="field-label" for="rootFolder">Download folder</label>
       <input type="text" id="rootFolder" placeholder="PLM Pinterest">
       <p class="hint">Created inside your browser's Downloads folder. Leave blank to put each board's folder straight into Downloads.</p>
     </div>
     <div class="field">
-      <div class="field-label">Sub-folder per download</div>
+      <label class="field-label" for="folderTemplate">Sub-folder per download</label>
       <input type="text" id="folderTemplate" placeholder="{board}">
     </div>
     <div class="field">
-      <div class="field-label">File name</div>
+      <label class="field-label" for="nameTemplate">File name</label>
       <input type="text" id="nameTemplate" placeholder="{index}. {title}">
       <p class="hint" id="preview"></p>
     </div>
     <div class="field">
-      <div class="field-label">Number padding</div>
+      <label class="field-label" for="padWidth">Number padding</label>
       <input type="number" id="padWidth" min="1" max="6" class="narrow">
       <p class="hint">3 → 001, 002. Keeps files in order in Finder and Explorer.</p>
     </div>
@@ -67,7 +67,7 @@
       <span class="hint" id="ledgerCount">—</span>
     </div>
     <div class="field">
-      <div class="field-label">Maximum pins (0 = unlimited)</div>
+      <label class="field-label" for="maxPins">Maximum pins (0 = unlimited)</label>
       <input type="number" id="maxPins" min="0" step="25" class="narrow">
     </div>
   </section>
@@ -82,22 +82,33 @@
   <section class="card">
     <h3>Performance</h3>
     <div class="field">
-      <div class="field-label">Simultaneous downloads</div>
+      <label class="field-label" for="concurrency">Simultaneous downloads</label>
       <input type="number" id="concurrency" min="1" max="12" class="narrow">
       <p class="hint">4 is a good balance. Higher can trip Pinterest's rate limiting.</p>
     </div>
     <div class="field">
-      <div class="field-label">Delay between page requests (ms)</div>
+      <label class="field-label" for="requestDelayMs">Delay between page requests (ms)</label>
       <input type="number" id="requestDelayMs" min="0" max="5000" step="50" class="narrow">
     </div>
     <div class="field">
-      <div class="field-label">Collection engine</div>
+      <label class="field-label" for="engine">Collection engine</label>
       <select id="engine">
         <option value="auto">Automatic (recommended)</option>
         <option value="api">Pinterest data API only</option>
         <option value="dom">Page scrolling only</option>
       </select>
       <p class="hint">Automatic uses the fast data API and falls back to scrolling if Pinterest changes it.</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h3>Privacy</h3>
+    <p class="hint">To let you resume or re-download, the extension keeps the <strong>last board you collected</strong>
+    on this computer: pin titles, descriptions, links and image addresses, including from secret boards.
+    Nothing is sent anywhere. Clear it if you share this browser.</p>
+    <div class="row">
+      <button id="clearBoardData" class="btn-sm">Clear collected board data</button>
+      <span class="hint" id="boardDataNote" role="status">—</span>
     </div>
   </section>
 

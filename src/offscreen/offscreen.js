@@ -8,23 +8,24 @@
 import { toCsv, toJson } from '../common/export.js';
 import { stitchHls } from '../common/hls.js';
 
-const PORT_KEEPALIVE = 'plm-keepalive';
 const liveUrls = new Set();
 
-function connectKeepalive() {
-  let port;
+// Keepalive. Chrome resets a service worker's 30s idle timer when it receives
+// an event or an API call. Merely holding a port open stopped counting in
+// Chrome 114, and a port this document disconnects itself never fires its own
+// onDisconnect — so the earlier connect/disconnect/reconnect scheme never
+// reconnected. A periodic message is what actually works. This document exists
+// only while a job runs (the worker closes it afterwards), so the ping stops
+// with the job.
+const PING_EVERY_MS = 20000;
+function ping() {
   try {
-    port = chrome.runtime.connect({ name: PORT_KEEPALIVE });
-  } catch {
-    // Worker unreachable; try again shortly rather than giving up for good.
-    setTimeout(connectKeepalive, 2000);
-    return;
-  }
-  port.onDisconnect.addListener(() => setTimeout(connectKeepalive, 1000));
-  // Cycle inside the worker's ~30s idle timeout so each reconnect resets it.
-  setTimeout(() => { try { port.disconnect(); } catch {} }, 20000);
+    const p = chrome.runtime.sendMessage({ type: 'plm:ping' });
+    p?.catch?.(() => {});   // the worker may be mid-restart; the next tick retries
+  } catch {}
 }
-connectKeepalive();
+ping();
+setInterval(ping, PING_EVERY_MS);
 
 function blobUrl(text, mime) {
   const url = URL.createObjectURL(new Blob([text], { type: mime }));

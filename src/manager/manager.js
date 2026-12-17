@@ -2,13 +2,21 @@ import { MSG } from '../common/messages.js';
 import { formatBytes } from '../common/util.js';
 import { ZipWriter } from '../offscreen/zip.js';
 import { buildPdf } from '../common/pdf.js';
-import { toCsv, toJson } from '../common/export.js';
+import { AssetStore } from './asset-store.js';
+import { entryName, zipManifest, outputModeFor, canBuildInMemory, ZIP_MEMORY_LIMIT_FILES } from './export-helpers.js';
+import { stitchHls } from '../common/hls.js';
+import { isAllowedMediaUrl } from '../common/media-url.js';
+import { isPinterestUrl } from '../common/context.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 
-let assets = [];
-let selected = new Set();     // asset.path
+// Assets and the selection are bound to ONE job id. They used to be separate
+// globals updated at different times, so a job started elsewhere left one
+// board's heading over another board's pins.
+const store = new AssetStore();
+let exportNote = '';          // result of the last local export (ZIP/PDF); survives refresh()
+let modeTouched = false;      // has the person chosen an output mode themselves?
 let filter = 'all';
 let query = '';
 let sortBy = 'board';
@@ -31,7 +39,7 @@ const SORTERS = {
 /** Tiles currently shown, after type filter, text query and sort. */
 function visible() {
   const q = query.trim().toLowerCase();
-  let out = assets.filter((a) => filter === 'all' || a.kind === filter
+  let out = store.assets.filter((a) => filter === 'all' || a.kind === filter
     || (filter === 'image' && a.kind === 'story'));
   if (q) {
     out = out.filter((a) => `${a.title} ${a.description} ${a.altText}`.toLowerCase().includes(q));
@@ -44,7 +52,7 @@ function visible() {
 function renderStats() {
   const t = job?.totals || {};
   $('sCollected').textContent = t.collected || 0;
-  $('sAssets').textContent = assets.length || t.assets || 0;
+  $('sAssets').textContent = store.assets.length || t.assets || 0;
   $('sDone').textContent = t.completed || 0;
   $('sBytes').textContent = formatBytes(t.bytes || 0);
 }
@@ -59,7 +67,7 @@ function renderStatus() {
 
   const bar = $('bar');
   bar.classList.toggle('indeterminate', job.status === 'crawling');
-  const total = assets.length || job.totals?.assets || 0;
+  const total = store.assets.length || job.totals?.assets || 0;
   const pct = total ? Math.round(((job.totals?.completed || 0) / total) * 100) : 0;
   bar.querySelector('i').style.width = job.status === 'crawling' ? '35%' : `${pct}%`;
 
@@ -68,7 +76,17 @@ function renderStatus() {
   if (job.status === 'interrupted') notes.push('This run stopped early — Resume picks up the remaining files.');
   if (job.engineUsed === 'dom') notes.push('Collected by scrolling the page (API unavailable).');
   if (job.status === 'crawling') notes.push('Keep the Pinterest tab open while pins are collected.');
+  for (const n of job.notes || []) notes.push(n);
+  if (exportNote) notes.push(exportNote);
   $('statusDetail').textContent = notes.join(' ');
+
+  // Anything the crawl could not read, or a manifest that failed, is a WARNING
+  // — never folded quietly into the normal status line.
+  const warnings = [];
+  for (const p of job.partial || []) warnings.push(`Incomplete: ${p.feed} could not be fully read. ${p.error || ''}`.trim());
+  if (job.metadataError) warnings.push(job.metadataError);
+  $('warnBox').hidden = warnings.length === 0;
+  $('warnBox').textContent = warnings.join('  ');
 
   if (job.status === 'error' && job.error) showError(job.error);
   renderFailures();
@@ -143,7 +161,7 @@ function measureGrid() {
 
 function buildTile(a) {
   const tile = document.createElement('div');
-  const on = selected.has(a.path);
+  const on = store.selected.has(a.path);
   tile.className = `tile${on ? ' sel' : ''}`;
   tile.dataset.path = a.path;
   tile.setAttribute('role', 'checkbox');
@@ -243,16 +261,16 @@ function renderWindow(force = false) {
 
 function renderCount() {
   const shown = shownList.length;
-  $('selCount').textContent = shown === assets.length
-    ? `${selected.size} selected`
-    : `${selected.size} selected \u00b7 ${shown} shown`;
+  $('selCount').textContent = shown === store.assets.length
+    ? `${store.selected.size} selected`
+    : `${store.selected.size} selected \u00b7 ${shown} shown`;
 }
 
 function renderGrid() {
   shownList = visible();
   const crawling = ['crawling', 'downloading'].includes(job?.status);
-  $('empty').hidden = assets.length > 0 || crawling;
-  $('toolbar').hidden = assets.length === 0;
+  $('empty').hidden = store.assets.length > 0 || crawling;
+  $('toolbar').hidden = store.assets.length === 0;
 
   windowFrom = windowTo = -1;
   renderedTiles = new Map();
@@ -268,7 +286,7 @@ function renderGrid() {
 function applySelection() {
   for (const tile of $('grid').children) {
     if (!tile.classList?.contains('tile')) continue;
-    const on = selected.has(tile.dataset.path);
+    const on = store.selected.has(tile.dataset.path);
     tile.classList.toggle('sel', on);
     tile.setAttribute('aria-checked', String(on));
     const tick = tile.querySelector('.tick');
@@ -287,9 +305,9 @@ function selectRange(fromPath, toPath) {
   const a = list.indexOf(fromPath);
   const b = list.indexOf(toPath);
   if (a < 0 || b < 0) return false;
-  const on = selected.has(fromPath);
+  const on = store.selected.has(fromPath);
   for (const p of list.slice(Math.min(a, b), Math.max(a, b) + 1)) {
-    if (on) selected.add(p); else selected.delete(p);
+    if (on) store.selected.add(p); else store.selected.delete(p);
   }
   lastToggled = toPath;
   applySelection();
@@ -297,10 +315,10 @@ function selectRange(fromPath, toPath) {
 }
 
 function toggle(path) {
-  if (selected.has(path)) selected.delete(path); else selected.add(path);
+  if (store.selected.has(path)) store.selected.delete(path); else store.selected.add(path);
   const tile = $('grid').querySelector(`.tile[data-path="${CSS.escape(path)}"]`);
   if (tile) {
-    const on = selected.has(path);
+    const on = store.selected.has(path);
     tile.classList.toggle('sel', on);
     tile.setAttribute('aria-checked', String(on));
     tile.querySelector('.tick').textContent = on ? '\u2713' : '';
@@ -364,21 +382,19 @@ async function refresh() {
   const res = await chrome.runtime.sendMessage({ type: MSG.GET_STATE });
   if (!res?.ok) return;
   job = res.job;
-  const previous = assets;
-  assets = res.assets || [];
 
-  // A second job can replace the asset list under an open manager. Without
-  // pruning, stale paths stay selected and get sent to the background on
-  // Download — downloading the PREVIOUS board's files.
-  const live = new Set(assets.map((a) => a.path));
-  const hadAll = previous.length > 0 && selected.size === previous.length;
-  selected = new Set([...selected].filter((p) => live.has(p)));
-  // First load, or the list grew while "everything" was selected: keep it so.
-  if ((!selected.size && assets.length) || hadAll) {
-    selected = new Set(assets.map((a) => a.path));
-  }
+  // While a job is still crawling its asset list is partial and has no paths
+  // yet, so there is nothing safe to show or select. Only a finished list is
+  // loaded, and it is loaded AS that job's list.
+  if (job && job.status !== 'crawling') store.load(job.id, res.assets || []);
+  else store.clear();
+
+  const live = new Set(store.assets.map((a) => a.path));
   if (focusedPath && !live.has(focusedPath)) focusedPath = null;
   if (lastToggled && !live.has(lastToggled)) lastToggled = null;
+
+  // Open the output selector on what this job was started with.
+  if (!modeTouched && job?.settings) $('mode').value = outputModeFor(job.settings);
 
   renderStatus();
   renderGrid();
@@ -386,17 +402,18 @@ async function refresh() {
 
 async function startCollect(url, tabId) {
   showError('');
-  selected = new Set();
+  store.clear();
+  renderGrid();
   const res = await chrome.runtime.sendMessage({
     type: MSG.START_JOB, url, tabId: tabId ? Number(tabId) : undefined, collectOnly: true,
   });
-  if (!res?.ok) { showError(res.error || 'Could not start.'); return; }
+  if (!res?.ok) showError(res?.error || 'Could not start.');
   await refresh();
 }
 
 async function useCurrentTab() {
   const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  const pin = /pinterest\./i.test(tab?.url || '')
+  const pin = isPinterestUrl(tab?.url)
     ? tab
     : (await chrome.tabs.query({ url: ['*://*.pinterest.com/*'] }))[0];
   if (!pin) { showError('No Pinterest tab is open. Open a board first.'); return; }
@@ -408,18 +425,30 @@ async function useCurrentTab() {
 // ---------------------------------------------------------------------------
 
 function chosen() {
-  return assets.filter((a) => selected.has(a.path));
+  return store.chosen();
 }
 
 /**
  * Fetch one asset's bytes, walking its ladder (true original first, then
- * smaller sizes). Records which URL served so the archive entry gets the
- * right extension — an originals PNG must not be stored as .jpg.
+ * smaller sizes). Records which URL served, so the archive entry gets the right
+ * extension — an originals PNG must not be stored as .jpg.
+ *
+ * HLS videos are playlists, not files: they are stitched into a transport
+ * stream like the folder path does. Fetching the playlist URL as bytes put the
+ * .m3u8 text into the archive under a .ts name.
  */
 async function fetchAsset(a) {
+  if (a.isHls) {
+    const r = await stitchHls(a.url, { shouldAbort: () => abort });
+    a.servedExt = r.container === 'mp4' ? 'mp4' : 'ts';
+    a.servedUrl = a.url;
+    return r.bytes;
+  }
   const urls = [a.url, ...(a.altUrls || [])];
   let lastErr;
   for (const url of urls) {
+    // The same allowlist the worker applies: only Pinterest's CDN, over https.
+    if (!isAllowedMediaUrl(url)) { lastErr = new Error('URL is not allowed'); continue; }
     try {
       const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
       if (!res.ok) { lastErr = new Error(`HTTP ${res.status}`); continue; }
@@ -430,18 +459,9 @@ async function fetchAsset(a) {
   throw lastErr || new Error('unreachable');
 }
 
-/** Archive path for an asset, with the extension of what was actually fetched. */
-function entryName(a) {
-  const name = a.path.split('/').slice(1).join('/') || a.path;
-  const m = /\.([a-z0-9]{2,5})(?:\?|$)/i.exec(a.servedUrl || '');
-  if (!m) return name;
-  const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
-  return name.replace(/\.[a-z0-9]{2,5}$/i, `.${ext}`);
-}
-
 function setBusy(on, text) {
   busy = on;
-  if (on) abort = false;
+  if (on) { abort = false; exportNote = ''; }
   $('goBtn').disabled = on;
   $('goBtn').textContent = on ? (text || 'Working…') : 'Download selected';
   $('cancelBtn').hidden = !on;
@@ -471,24 +491,37 @@ async function exportZip(list) {
     }
   }
 
+  // Without a file to stream into, the whole archive is held in memory — which
+  // is exactly how a big board exhausts the tab, with no explanation. Refuse and
+  // say what to do instead of letting it happen.
+  if (!writable && !canBuildInMemory(list.length)) {
+    showError(`Your browser would not let the archive stream to a file, and ${list.length} files are too many `
+      + `to build in memory (the limit is ${ZIP_MEMORY_LIMIT_FILES}). Use "Files in a folder" instead, `
+      + 'or select fewer pins.');
+    return;
+  }
+
   const sink = writable
     ? async (chunk) => writable.write(chunk)
     : async (chunk) => { parts.push(chunk); };
 
   const zip = new ZipWriter(sink);
-  let done = 0, failed = 0;
+  const saved = [];                       // only what actually went into the archive
+  let attempted = 0, failed = 0;
   for (const a of list) {
     if (abort) break;
     try {
       const bytes = await fetchAsset(a);
-      // Strip the root folder — the archive itself is the container.
-      await zip.add(entryName(a), bytes);
+      await zip.add(entryName(a, job?.settings?.rootFolder), bytes);
+      saved.push(a);
     } catch { failed++; }
-    progress(++done, list.length, 'Archiving');
+    progress(++attempted, list.length, 'Archiving');
   }
 
+  // The manifest follows the settings, describes only the files that made it in,
+  // and uses the names they have inside the archive.
   const enc = new TextEncoder();
-  await zip.add('pins.csv', enc.encode(toCsv(list.slice(0, done).map(toRow))));
+  for (const f of zipManifest(job?.settings || {}, saved)) await zip.add(f.name, enc.encode(f.text));
   // Always finish: a half-written archive with no central directory is corrupt.
   await zip.finish();
 
@@ -500,9 +533,9 @@ async function exportZip(list) {
     await chrome.downloads.download({ url, filename: name, saveAs: true });
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
-  $('statusText').textContent = abort
-    ? `Archive stopped early — ${done - failed} files saved`
-    : `Archive saved — ${done - failed} files${failed ? `, ${failed} failed` : ''}`;
+  exportNote = abort
+    ? `Archive stopped early — ${saved.length} files saved.`
+    : `Archive saved — ${saved.length} files${failed ? `, ${failed} could not be fetched` : ''}.`;
 }
 
 /** Re-encode any source format to JPEG on a canvas, then embed in the PDF. */
@@ -552,7 +585,7 @@ async function exportPdf(list) {
   }
   if (!pages.length) { showError('None of the selected images could be read.'); return; }
 
-  if (abort && !pages.length) { $('statusText').textContent = 'PDF cancelled'; return; }
+  if (abort && !pages.length) { exportNote = 'PDF cancelled.'; return; }
   const bytes = buildPdf(pages, { pageSize: 'a4', title: list[0]?.boardName || 'Pinterest board' });
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
   await chrome.downloads.download({
@@ -560,7 +593,7 @@ async function exportPdf(list) {
     filename: `${(list[0]?.boardName || 'pinterest').replace(/[^\w\- ]+/g, '')} board.pdf`,
   });
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  $('statusText').textContent = `PDF ready — ${pages.length} pages`;
+  exportNote = `PDF saved — ${pages.length} pages.`;
 }
 
 /** Print sheet: a clean contact sheet in a new window, then the print dialog. */
@@ -589,14 +622,15 @@ function exportPrint(list) {
   win.addEventListener('load', () => setTimeout(() => win.print(), 700));
 }
 
-const toRow = (a) => ({
-  index: a.index, file: a.path, pinId: a.pinId, title: a.title, description: a.description,
-  altText: a.altText, board: a.boardName, section: a.sectionName, kind: a.kind,
-  width: a.width, height: a.height, link: a.link, pinUrl: a.pinUrl, url: a.url,
-  pinner: a.pinner, createdAt: a.createdAt, repins: a.repinCount, dominantColor: a.dominantColor,
-});
-
 async function run() {
+  // Everything on screen must belong to the job the worker currently holds.
+  // Otherwise "Download" would act on a previous board's pins under this board's
+  // heading — the original defect.
+  if (!store.canExport(job?.id)) {
+    showError('The pins on screen belong to a different download. Reloading the current one…');
+    await refresh();
+    return;
+  }
   const list = chosen();
   if (!list.length) { showError('Select at least one pin.'); return; }
   showError('');
@@ -607,7 +641,7 @@ async function run() {
       const res = await chrome.runtime.sendMessage({
         // chosen() is `assets` filtered by `selected`; the raw set can hold
         // paths that no longer exist in this job.
-        type: 'plm:download-selected', paths: list.map((a) => a.path),
+        type: 'plm:download-selected', jobId: store.jobId, paths: list.map((a) => a.path),
       });
       if (!res?.ok) showError(res?.error || 'Download failed.');
     } else if (mode === 'zip') {
@@ -650,7 +684,7 @@ $('grid').addEventListener('keydown', (e) => {
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
     e.preventDefault();
-    shownList.forEach((a) => selected.add(a.path));
+    shownList.forEach((a) => store.selected.add(a.path));
     applySelection();
     return;
   }
@@ -684,10 +718,10 @@ $('search').addEventListener('input', (e) => {
 });
 $('sort').addEventListener('change', (e) => { sortBy = e.target.value; lastToggled = null; renderGrid(); });
 // These change selection only, never the set of tiles — so update in place.
-$('selAll').addEventListener('click', () => { shownList.forEach((a) => selected.add(a.path)); applySelection(); });
-$('selNone').addEventListener('click', () => { shownList.forEach((a) => selected.delete(a.path)); applySelection(); });
+$('selAll').addEventListener('click', () => { shownList.forEach((a) => store.selected.add(a.path)); applySelection(); });
+$('selNone').addEventListener('click', () => { shownList.forEach((a) => store.selected.delete(a.path)); applySelection(); });
 $('selInvert').addEventListener('click', () => {
-  shownList.forEach((a) => (selected.has(a.path) ? selected.delete(a.path) : selected.add(a.path)));
+  shownList.forEach((a) => (store.selected.has(a.path) ? store.selected.delete(a.path) : store.selected.add(a.path)));
   applySelection();
 });
 $('goBtn').addEventListener('click', run);
@@ -713,9 +747,21 @@ $('retryBtn').addEventListener('click', async () => {
   await refresh();
 });
 
+$('mode').addEventListener('change', () => { modeTouched = true; });
+
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === MSG.JOB_UPDATE) {
+    const verdict = store.onJobUpdate(msg.job);
     job = msg.job;
+    if (verdict === 'reload') {
+      // A different job is now current: drop the old board at once, then load
+      // the new one's assets as soon as they are final.
+      store.clear();
+      renderGrid();
+      renderStatus();
+      if (job && job.status !== 'crawling') refresh();
+      return;
+    }
     renderStatus();
     renderStats();
   }
@@ -723,7 +769,12 @@ chrome.runtime.onMessage.addListener((msg) => {
 });
 
 (async function init() {
-  await refresh();
   const url = params.get('url');
-  if (url && params.get('auto')) await startCollect(url, params.get('tabId'));
+  if (url && params.get('auto')) {
+    // Straight into a new collect: loading the previously saved job first would
+    // flash the last board (possibly a secret one) before the new one appears.
+    await startCollect(url, params.get('tabId'));
+  } else {
+    await refresh();
+  }
 })();

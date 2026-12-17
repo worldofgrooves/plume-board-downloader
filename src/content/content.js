@@ -161,15 +161,33 @@
 
   /**
    * Walk a bookmark-paginated feed, invoking `onBatch` per page.
-   * Stops on end-of-feed, cancellation, or the caller's pin cap.
+   * Stops on end-of-feed, cancellation, the shared pin budget, or a safety limit.
    */
   /** Absolute ceiling so a malformed cursor can never spin forever. */
   const MAX_PAGES = 2000;          // 2000 x 25 = 50,000 pins
   const MAX_EMPTY_PAGES = 3;
+  const DEFAULT_SEARCH_LIMIT = 500;
+
+  /**
+   * One pin budget shared by every feed in a crawl — a board and all its
+   * sections, or every board on a profile. `take` trims a page to what is left,
+   * so the cap is exact instead of "up to the next page boundary", and a cap of
+   * 100 can no longer crawl 100 per section.
+   */
+  class Budget {
+    constructor(limit) { this.left = limit > 0 ? limit : Infinity; }
+    get spent() { return this.left <= 0; }
+    take(items) {
+      if (this.left === Infinity) return items;
+      const kept = items.slice(0, Math.max(this.left, 0));
+      this.left -= kept.length;
+      return kept;
+    }
+  }
 
   async function paginate({
     resource, baseOptions, handler, sourceUrl,
-    onBatch, delayMs = 350, maxItems = 0, jobId,
+    onBatch, delayMs = 350, budget = null, jobId,
   }) {
     let bookmark = null;
     let seen = 0;
@@ -185,21 +203,21 @@
 
       const rr = await callResourceRetry(resource, options, { handler, sourceUrl });
       const items = Array.isArray(rr.data) ? rr.data : [];
+      const kept = budget ? budget.take(items) : items;
       pages += 1;
-      seen += items.length;
+      seen += kept.length;
 
-      await onBatch(items, { pages, seen });
+      await onBatch(kept, { pages, seen });
 
       // Only a NEW top-level bookmark advances the feed. `rr.options.bookmarks`
       // is the request we just sent echoed back, so trusting it re-fetches the
       // same page forever — a 50-pin board once yielded 9,975 duplicate pins.
       const next = rr.bookmark;
       if (isEndBookmark(next)) return { seen, pages, stopped: 'end' };
+      if (budget && budget.spent) return { seen, pages, stopped: 'cap' };
       if (usedBookmarks.has(next)) return { seen, pages, stopped: 'cursor-repeat' };
       usedBookmarks.add(next);
       bookmark = next;
-
-      if (maxItems && seen >= maxItems) return { seen, pages, stopped: 'cap' };
 
       // An empty page can be a fully-filtered page rather than the end, but a
       // run of them means the feed is spent.
@@ -209,6 +227,44 @@
       if (delayMs) await sleep(delayMs);
     }
     return { seen, pages, stopped: 'page-limit' };
+  }
+
+  /**
+   * A feed that stopped for any reason other than finishing, a requested cap or
+   * a cancel was NOT fully read. Record it so "done" can never mean "complete"
+   * when it wasn't.
+   */
+  function noteStop(emit, feed, result) {
+    if (!result || ['end', 'cap', 'cancelled'].includes(result.stopped)) return;
+    const why = {
+      'cursor-repeat': 'Pinterest kept returning the same page',
+      'page-limit': 'it reached the safety limit of 2,000 pages',
+      empty: 'Pinterest returned several empty pages in a row',
+    }[result.stopped] || result.stopped;
+    emit.partial(feed, `Stopped early after ${result.seen} pins: ${why}.`);
+  }
+
+  /**
+   * Read the feed the whole crawl depends on. If it fails before anything was
+   * read, rethrow so the engine can fall back to scrolling; if it fails after
+   * some pins arrived, keep them and report the rest as missing.
+   */
+  async function readPrimary(emit, feed, fn) {
+    try {
+      noteStop(emit, feed, await fn());
+    } catch (err) {
+      if (emit.count() === 0) throw err;
+      emit.partial(feed, String(err?.message || err));
+    }
+  }
+
+  /** Read one of many feeds (a section, one board of a profile): a failure is recorded and the crawl goes on. */
+  async function readSecondary(emit, feed, fn) {
+    try {
+      noteStop(emit, feed, await fn());
+    } catch (err) {
+      emit.partial(feed, String(err?.message || err));
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -240,30 +296,56 @@
     };
   }
 
-  async function crawlBoard(target, emit, opts) {
-    const board = await resolveBoard(target.username, target.boardSlug);
-    const ctx = { boardId: board.id, boardName: board.name };
-    emit.status(`Reading “${board.name}” (${board.pin_count ?? '?'} pins)…`, { total: board.pin_count || 0 });
-
-    await paginate({
+  function boardFeed(board, emit, opts, budget, ctx) {
+    return paginate({
       resource: 'BoardFeed',
       baseOptions: boardFeedOptions(board),
       handler: 'www/[username]/[slug].js',
       sourceUrl: board.url,
       delayMs: opts.requestDelayMs,
-      maxItems: opts.maxPins,
+      budget,
       jobId: opts.jobId,
       onBatch: (items) => emit.pins(items, ctx),
     });
+  }
+
+  async function crawlBoard(target, emit, opts) {
+    const board = await resolveBoard(target.username, target.boardSlug);
+    const ctx = { boardId: board.id, boardName: board.name };
+    // One budget for the board feed AND every section: a limit of 100 means 100
+    // pins in total, not 100 per section.
+    const budget = new Budget(opts.maxPins);
+    emit.status(`Reading “${board.name}” (${board.pin_count ?? '?'} pins)…`, { total: board.pin_count || 0 });
+
+    let feedResult = null;
+    await readPrimary(emit, 'the board’s pins', async () => {
+      feedResult = await boardFeed(board, emit, opts, budget, ctx);
+      return feedResult;
+    });
+
+    // A feed that ends normally but far short of the board's own pin count has
+    // the shape of a silent truncation. Pinterest's count is routinely off by a
+    // pin or two (deleted pins), so allow a tolerance — and a cap the user asked
+    // for is not a shortfall.
+    const declared = Number(board.pin_count) || 0;
+    if (feedResult?.stopped === 'end' && declared > 0) {
+      const tolerance = Math.max(3, Math.ceil(declared * 0.05));
+      if (feedResult.seen < declared - tolerance) {
+        emit.note(`Pinterest lists ${declared} pins on this board but only ${feedResult.seen} came back, so some may be missing.`);
+      }
+    }
 
     // Section pins are excluded from the board feed (filter_section_pins), so
     // fetch them separately or a sectioned board silently loses most of its pins.
-    if (opts.includeSections !== false && (board.section_count || 0) > 0) {
-      const sections = await listSections(board.id);
+    if (opts.includeSections !== false && (board.section_count || 0) > 0 && !budget.spent) {
+      let sections = [];
+      try { sections = await listSections(board.id); }
+      catch (err) { emit.partial('the board’s sections', String(err?.message || err)); }
       for (const section of sections) {
-        if (cancelled.has(opts.jobId)) break;
+        if (cancelled.has(opts.jobId) || budget.spent) break;
         emit.status(`Reading section “${section.title}”…`);
-        await crawlSectionPins(board, section, emit, opts);
+        await readSecondary(emit, `section “${section.title || section.slug}”`,
+          () => crawlSectionPins(board, section, emit, opts, budget));
       }
     }
   }
@@ -273,7 +355,7 @@
     return Array.isArray(rr.data) ? rr.data : [];
   }
 
-  async function crawlSectionPins(board, section, emit, opts) {
+  async function crawlSectionPins(board, section, emit, opts, budget) {
     const ctx = { boardId: board.id, boardName: board.name, sectionName: section.title || section.slug };
     return paginate({
       resource: 'BoardSectionPins',
@@ -286,7 +368,7 @@
       handler: 'www/[username]/[slug]/[sectionSlug].js',
       sourceUrl: `${board.url}${section.slug}/`,
       delayMs: opts.requestDelayMs,
-      maxItems: opts.maxPins,
+      budget,
       jobId: opts.jobId,
       onBatch: (items) => emit.pins(items, ctx),
     });
@@ -301,13 +383,14 @@
     );
     if (!match) throw new Error(`Section not found: ${target.sectionSlug}`);
     emit.status(`Reading section “${match.title}”…`);
-    await crawlSectionPins(board, match, emit, opts);
+    const budget = new Budget(opts.maxPins);
+    await readPrimary(emit, `section “${match.title}”`, () => crawlSectionPins(board, match, emit, opts, budget));
   }
 
   async function crawlProfile(target, emit, opts) {
     emit.status(`Listing boards for @${target.username}…`);
     const boards = [];
-    await paginate({
+    const listing = await paginate({
       resource: 'Boards',
       baseOptions: {
         username: target.username,
@@ -321,33 +404,25 @@
       jobId: opts.jobId,
       onBatch: (items) => { boards.push(...items.filter((b) => b?.id)); },
     });
+    noteStop(emit, 'the list of boards', listing);
 
     emit.status(`Found ${boards.length} boards. Reading pins…`);
-    // maxPins is a budget for the whole profile, not per board — spending it
-    // per board meant a cap of 100 could crawl 100 x (number of boards).
-    let budget = opts.maxPins || 0;
-    const spend = (r) => { if (budget) budget = Math.max(0, budget - (r?.seen || 0)); };
+    // maxPins is one budget for the whole profile, not per board.
+    const budget = new Budget(opts.maxPins);
 
     for (const b of boards) {
-      if (cancelled.has(opts.jobId)) break;
-      if (opts.maxPins && budget <= 0) break;
+      if (cancelled.has(opts.jobId) || budget.spent) break;
       emit.status(`Board “${b.name}”…`);
       const ctx = { boardId: b.id, boardName: b.name };
-      spend(await paginate({
-        resource: 'BoardFeed',
-        baseOptions: boardFeedOptions(b),
-        handler: 'www/[username]/[slug].js',
-        sourceUrl: b.url,
-        delayMs: opts.requestDelayMs,
-        maxItems: budget,
-        jobId: opts.jobId,
-        onBatch: (items) => emit.pins(items, ctx),
-      }));
-      if ((b.section_count || 0) > 0 && (!opts.maxPins || budget > 0)) {
-        for (const section of await listSections(b.id)) {
-          if (cancelled.has(opts.jobId)) break;
-          if (opts.maxPins && budget <= 0) break;
-          spend(await crawlSectionPins(b, section, emit, { ...opts, maxPins: budget }));
+      await readSecondary(emit, `board “${b.name}”`, () => boardFeed(b, emit, opts, budget, ctx));
+      if ((b.section_count || 0) > 0 && !budget.spent) {
+        let sections = [];
+        try { sections = await listSections(b.id); }
+        catch (err) { emit.partial(`the sections of “${b.name}”`, String(err?.message || err)); }
+        for (const section of sections) {
+          if (cancelled.has(opts.jobId) || budget.spent) break;
+          await readSecondary(emit, `section “${section.title || section.slug}” of “${b.name}”`,
+            () => crawlSectionPins(b, section, emit, opts, budget));
         }
       }
     }
@@ -355,33 +430,44 @@
 
   async function crawlCreated(target, emit, opts) {
     emit.status(`Reading pins created by @${target.username}…`);
-    await paginate({
+    const budget = new Budget(opts.maxPins);
+    await readPrimary(emit, 'created pins', () => paginate({
       resource: 'UserActivityPins',
       baseOptions: { username: target.username, field_set_key: 'grid_item', page_size: 25 },
       handler: 'www/[username]/_created.js',
       sourceUrl: `/${target.username}/_created/`,
       delayMs: opts.requestDelayMs,
-      maxItems: opts.maxPins,
+      budget,
       jobId: opts.jobId,
       onBatch: (items) => emit.pins(items, { boardName: `${target.username} — created` }),
-    });
+    }));
   }
 
   async function crawlSearch(target, emit, opts) {
     emit.status(`Searching “${target.query}”…`);
-    await paginate({
-      resource: 'BaseSearch',
-      baseOptions: {
-        applied_filters: null, append_search_metadata: true, auto_correction_disabled: false,
-        query: target.query, scope: 'pins', rs: 'typed', page_size: 25, redux_normalize_feed: true,
-      },
-      handler: 'www/search/[scope].js',
-      sourceUrl: `/search/pins/?q=${encodeURIComponent(target.query)}`,
-      delayMs: opts.requestDelayMs,
-      maxItems: opts.maxPins || 500,
-      jobId: opts.jobId,
-      onBatch: (items) => emit.pins(items.filter((p) => p?.id), { boardName: `Search — ${target.query}` }),
+    // A search feed is effectively endless, so with no limit set it stops at a
+    // stated default — and says so, rather than just stopping.
+    const budget = new Budget(opts.maxPins > 0 ? opts.maxPins : DEFAULT_SEARCH_LIMIT);
+    let result = null;
+    await readPrimary(emit, 'search results', async () => {
+      result = await paginate({
+        resource: 'BaseSearch',
+        baseOptions: {
+          applied_filters: null, append_search_metadata: true, auto_correction_disabled: false,
+          query: target.query, scope: 'pins', rs: 'typed', page_size: 25, redux_normalize_feed: true,
+        },
+        handler: 'www/search/[scope].js',
+        sourceUrl: `/search/pins/?q=${encodeURIComponent(target.query)}`,
+        delayMs: opts.requestDelayMs,
+        budget,
+        jobId: opts.jobId,
+        onBatch: (items) => emit.pins(items.filter((p) => p?.id), { boardName: `Search — ${target.query}` }),
+      });
+      return result;
     });
+    if (!(opts.maxPins > 0) && result?.stopped === 'cap') {
+      emit.note(`Stopped at ${DEFAULT_SEARCH_LIMIT} results. Set a higher limit in the popup to collect more.`);
+    }
   }
 
   async function crawlPin(target, emit) {
@@ -400,6 +486,43 @@
   // DOM harvest engine (fallback)
   // ---------------------------------------------------------------------------
 
+  /** True only for an https URL on Pinterest's CDN (pinimg.com or a subdomain), with no credentials. */
+  function isPinimgUrl(raw) {
+    try {
+      const u = new URL(raw, location.href);
+      return u.protocol === 'https:' && !u.username && !u.password
+        && (u.hostname === 'pinimg.com' || u.hostname.endsWith('.pinimg.com'));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The DOM engine reads whatever page is open. If the tab has navigated since
+   * the job started, scraping it would file another board's pins under this
+   * board's name — so refuse unless the page is the one being downloaded.
+   */
+  function assertOnTargetPage(target) {
+    let path = location.pathname;
+    try { path = decodeURIComponent(path); } catch { /* keep the raw path */ }
+    path = path.replace(/\/+$/, '').toLowerCase();
+    const at = (...parts) => `/${parts.join('/')}`.toLowerCase();
+    let ok = true;
+    switch (target.kind) {
+      case 'board':           ok = path === at(target.username, target.boardSlug); break;
+      case 'section':         ok = path === at(target.username, target.boardSlug, target.sectionSlug); break;
+      case 'profile':         ok = path === at(target.username) || path === at(target.username, '_saved'); break;
+      case 'profile_created': ok = path === at(target.username, '_created'); break;
+      case 'search':          ok = path.startsWith('/search/'); break;
+      case 'pin':             ok = path.startsWith('/pin/'); break;
+      case 'home':            ok = path === ''; break;
+      default:                ok = true;
+    }
+    if (!ok) {
+      throw new Error('The Pinterest tab is no longer on the page being downloaded (it moved to a different page). Open the board again and retry.');
+    }
+  }
+
   /**
    * Scroll the virtualised grid and collect pins as they render.
    * Pinterest unmounts off-screen pins, so we sample continuously rather than
@@ -410,11 +533,21 @@
     let idleRounds = 0;
     let lastHeight = 0;
 
+    // Stay inside the pin grid (header avatars and sidebars are not pins), and
+    // start from the top: rows above the current scroll position are unmounted.
+    const root = document.querySelector('[data-test-id="masonry-container"]')
+      || document.querySelector('[data-test-id="grid"]')
+      || document;
+    window.scrollTo(0, 0);
+
     const sample = () => {
       let added = 0;
-      for (const img of document.querySelectorAll('img[src*="pinimg.com"], img[srcset*="pinimg.com"]')) {
+      for (const img of root.querySelectorAll('img')) {
         const src = img.currentSrc || img.src;
-        if (!src || /\/(?:75x75_RS|30x30|avatars|user_)/i.test(src)) continue; // avatars, not pins
+        // A parsed-host check, not a substring match: a URL that merely CONTAINS
+        // "pinimg.com" in its path or query is not Pinterest's CDN.
+        if (!src || !isPinimgUrl(src)) continue;
+        if (/\/(?:75x75_RS|30x30|avatars|user_)/i.test(src)) continue; // avatars, not pins
 
         const anchor = img.closest('a[href*="/pin/"]');
         const href = anchor?.getAttribute('href') || '';
@@ -465,12 +598,20 @@
   // Job runner
   // ---------------------------------------------------------------------------
 
+  const describeTarget = (t) => ({
+    board: 'the board', section: 'the section', profile: 'the profile',
+    profile_created: 'the created pins', search: 'the search results', pin: 'the pin', home: 'the home feed',
+  }[t?.kind] || 'the page');
+
   async function runCrawl(port, msg) {
     const { jobId, target, options } = msg;
     const opts = { requestDelayMs: 350, maxPins: 0, engine: 'auto', ...options, jobId };
     pageState = readPageState();
 
     let pinCount = 0;
+    // What this crawl could not read, and non-error facts about it. Both travel
+    // with CRAWL_DONE so a partial result is never mistaken for a complete one.
+    const run = { partial: [], notes: [] };
     const emit = {
       status(text, extra = {}) {
         port.postMessage({ type: MSG.CRAWL_PROGRESS, jobId, text, ...extra });
@@ -485,6 +626,9 @@
         pinCount += items.length;
         port.postMessage({ type: MSG.CRAWL_PINS, jobId, source: 'dom', harvested: items, ctx, collected: pinCount });
       },
+      count: () => pinCount,
+      partial(feed, error) { run.partial.push({ feed, error }); },
+      note(text) { run.notes.push(text); },
     };
 
     const runApi = async () => {
@@ -502,23 +646,36 @@
 
     try {
       if (opts.engine === 'dom') {
+        assertOnTargetPage(target);
         await harvestDom(emit, opts);
       } else {
         try {
           await runApi();
-          // An API pass that finds nothing usually means Pinterest changed a
-          // resource contract — fall back rather than reporting an empty board.
-          if (pinCount === 0 && opts.engine === 'auto') {
+          // An API pass that found nothing at all, with no feed reporting a
+          // failure, usually means Pinterest changed a resource contract — fall
+          // back rather than reporting an empty board.
+          if (pinCount === 0 && run.partial.length === 0 && opts.engine === 'auto') {
             emit.status('API returned no pins — falling back to page scrolling…');
+            assertOnTargetPage(target);
             await harvestDom(emit, opts);
           }
         } catch (err) {
           if (opts.engine === 'api') throw err;
-          emit.status(`API unavailable (${err.message}) — falling back to page scrolling…`);
-          await harvestDom(emit, opts);
+          if (pinCount > 0) {
+            // Scrolling cannot recover a feed that failed part-way, and merging
+            // its output with the API's would mix two different sources.
+            run.partial.push({ feed: describeTarget(target), error: String(err?.message || err) });
+          } else {
+            emit.status(`API unavailable (${err.message}) — falling back to page scrolling…`);
+            assertOnTargetPage(target);
+            await harvestDom(emit, opts);
+          }
         }
       }
-      port.postMessage({ type: MSG.CRAWL_DONE, jobId, collected: pinCount, cancelled: cancelled.has(jobId) });
+      port.postMessage({
+        type: MSG.CRAWL_DONE, jobId, collected: pinCount, cancelled: cancelled.has(jobId),
+        partial: run.partial, notes: run.notes,
+      });
     } catch (err) {
       port.postMessage({ type: MSG.CRAWL_ERROR, jobId, error: String(err?.message || err) });
     } finally {

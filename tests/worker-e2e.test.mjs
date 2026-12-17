@@ -184,9 +184,11 @@ state.downloaded = [];
 state.stallAfter = 6;                   // first 6 complete, the rest never report
 await loadWorker('d');
 send({ type: 'plm:start-job', url: 'https://www.pinterest.com/denver/moodboard/', tabId: 7 });
-await sleep(2600);                      // past the ledger flush interval
-const recorded = Object.keys(storage.downloadLedger || {}).length;
-ok(recorded === 6, 'ledger durably holds the 6 that landed before the stall', String(recorded));
+await sleep(400);                       // past the progress write throttle (150ms)
+// Resume reads THIS JOB's own completion record, not the cross-run ledger.
+const { Bitset } = await import('../src/common/bitset.js');
+const recorded = Bitset.fromBase64(storage.jobProgress?.done, 20).count();
+ok(recorded === 6, "the job's own record durably holds the 6 that landed before the stall", String(recorded));
 ok(storage.jobAssets?.runAssets?.length === 20, 'dispatch list persisted up front for resume',
    String(storage.jobAssets?.runAssets?.length));
 

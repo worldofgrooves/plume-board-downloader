@@ -1,5 +1,6 @@
 import { getSettings, saveSettings, resetSettings, DEFAULTS } from '../common/settings.js';
 import { ledgerSize, forgetLedger } from '../common/ledger.js';
+import { MSG } from '../common/messages.js';
 import { TOKENS, buildPath } from '../common/filename.js';
 
 const $ = (id) => document.getElementById(id);
@@ -80,6 +81,24 @@ $('forgetLedger').addEventListener('click', async () => {
     + 'Nothing on disk is touched — the next run will simply treat every pin as new.')) return;
   await forgetLedger();
   await renderLedgerCount();
+await renderBoardDataNote();
+  flashSaved();
+});
+
+async function renderBoardDataNote() {
+  const res = await chrome.runtime.sendMessage({ type: MSG.GET_JOB }).catch(() => null);
+  const job = res?.job;
+  $('boardDataNote').textContent = job
+    ? `Holding “${job.label || 'a board'}” (${job.assetCount || 0} files).`
+    : 'Nothing is stored.';
+  $('clearBoardData').disabled = !job;
+}
+
+$('clearBoardData').addEventListener('click', async () => {
+  if (!confirm('Remove the last collected board from this computer?\n\n'
+    + 'Files already downloaded are not touched. You will not be able to resume that download.')) return;
+  await chrome.runtime.sendMessage({ type: MSG.CLEAR_JOB });
+  await renderBoardDataNote();
   flashSaved();
 });
 

@@ -10,9 +10,13 @@ const RESERVED_WIN = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
  * Make a string safe for use as a single path segment.
  * Never returns an empty string, so callers can rely on a usable segment.
  */
-export function sanitizeSegment(input, { maxLength = 80, fallback = 'untitled' } = {}) {
+export function sanitizeSegment(input, { maxLength = 80, maxBytes = 200, fallback = 'untitled' } = {}) {
   let s = String(input ?? '')
     .replace(/[\r\n\t]+/g, ' ')
+    // A slash inside a NAME is punctuation, not a folder separator: a board
+    // called "AC/DC" must stay one folder. Folder structure comes only from the
+    // slashes in the template itself.
+    .replace(/[\\/]+/g, '-')
     .replace(ILLEGAL, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -21,8 +25,25 @@ export function sanitizeSegment(input, { maxLength = 80, fallback = 'untitled' }
     .replace(/[. ]+$/, '');
 
   if (s.length > maxLength) s = s.slice(0, maxLength).replace(/[. ]+$/, '');
+  // Filesystems limit BYTES per name (255), not characters: 95 CJK characters is
+  // 285 bytes. maxBytes leaves room for an extension and a " (12)" suffix.
+  s = truncateBytes(s, maxBytes).replace(/[. ]+$/, '');
   if (!s || RESERVED_WIN.test(s)) s = fallback;
   return s;
+}
+
+/** Longest prefix of `s` that fits in `maxBytes` of UTF-8, never splitting a character. */
+export function truncateBytes(s, maxBytes) {
+  let used = 0;
+  let out = '';
+  for (const ch of s) {                       // iterates code points, so surrogate pairs stay whole
+    const cp = ch.codePointAt(0);
+    const n = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+    if (used + n > maxBytes) break;
+    used += n;
+    out += ch;
+  }
+  return out;
 }
 
 /** Zero-pad `n` to at least `width` digits. */

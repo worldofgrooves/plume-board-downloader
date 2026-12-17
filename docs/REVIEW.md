@@ -292,3 +292,129 @@ ResizeObserver and measures 0px overlap from 360 to 1280.
   subset, and lists assets that failed.
 - **`maxPins` counts pins while crawling but assets afterwards**, so a
   carousel-heavy board can discard most of a capped run.
+
+
+---
+
+# Third audit — independent review by Codex (gpt-6.3-astra), December 2026
+
+A full read-only review of the published repository. Every finding came with a
+reproduction; each was re-verified against the code before anything changed, and
+each fix is backed by a test that failed first. 15 findings: 7 high, 6 medium,
+2 low, plus performance, privacy and test-quality notes.
+
+## Fixed
+
+**High**
+
+1. **Resume trusted the global download history.** Download into folder A, change
+   the destination to B, get interrupted, resume: it reported "Already complete"
+   and put nothing in B. Resume now reads *the job's own* completion record (a
+   per-job bitmap saved every 150 ms); the cross-run ledger is used only for
+   skip-existing. Repeated interruptions also compounded the dispatch list (3, 5,
+   then 12 entries); resume and retry now re-dispatch a *subset of an immutable
+   manifest* and never append to it.
+2. **The manager could show one board's heading over another board's pins, and
+   export the wrong one.** Assets and selection are now bound to one job id
+   (`AssetStore`); a different job clears the page at once; exporting is refused
+   unless the pins on screen belong to the current job; the worker rejects a
+   selection for a job id that is no longer current. Verified in a real browser.
+3. **Overlapping jobs corrupted each other.** A second start while one runs is
+   refused. Every long-running flow now captures the job it owns and checks it
+   after each await, so a finishing run can no longer stamp "Finished" onto a job
+   that replaced it. Every live queue now hears every download event (a cancelled
+   queue's terminal events were routed to the newest queue and never settled).
+4. **A profile's pins.csv leaked private board names.** One manifest went into
+   the *first* board's folder listing *every* board. Manifests are now written
+   per destination folder, listing only files saved there.
+5. **A failed section vanished into a "successful" result.** The crawl fell back
+   to scrolling, found nothing, and reported done. Feeds that cannot be read are
+   now recorded as `partial` and shown as an **Incomplete** warning; the DOM
+   fallback runs only when nothing at all was read, only on the page being
+   downloaded, and never merges with API results. A feed that ends far short of
+   the board's own pin count is flagged as a note.
+6. **HLS recorded corrupt videos as successes.** The segment fetcher never
+   checked `response.ok`, so a 403 page was stitched into a "video", saved, and
+   written to the ledger. Every playlist and segment is now checked (status,
+   non-empty, valid transport-stream sync byte, allowed host). ZIP export used to
+   archive the `.m3u8` playlist text; it now stitches.
+7. **Untrusted URLs reached `chrome.downloads`.** The DOM engine matched
+   `pinimg.com` as a substring. One allowlist (`media-url.js`: https, Pinterest
+   CDN host, media file types only; no SVG) now guards the normaliser, the queue
+   (immediately before the download call), HLS playlists, and the manager's ZIP
+   fetches. The DOM engine checks the parsed host.
+
+**Medium**
+
+8. **Retry forgot failures beyond the first 100** (it used the display-capped
+   error list as its source). Retry now reads an uncapped per-job record.
+9. **The keepalive never worked.** A port the offscreen document disconnects
+   itself never fires its own `onDisconnect`, and an open port stopped resetting
+   Chrome's idle timer in version 114. The offscreen document now sends a message
+   every 20 s, which does.
+10. **Metadata was overwritten, inaccurate or silently missing.** Manifests are now
+    cumulative across resume/retry, list only files that were saved, use the real
+    served URL and path, honour the CSV/JSON settings (including in ZIP), and
+    report failures (`metadataError`) instead of discarding them.
+11. **Cancel could still start downloads** (a cancel during a URL probe, or while
+    `download()` was in flight). Both paths now check, and a download that
+    registers after cancel is cancelled at once. A cancelled run writes no
+    manifest.
+12. **Ledger writes lost updates** (concurrent read-modify-write). Writes are
+    serialised, failed batches are kept for retry, and flushes are far less
+    frequent now that the ledger is no longer the crash-recovery record.
+13. **A pin limit counted pins while crawling but files afterwards.** It now counts
+    pins everywhere, through one shared budget across a board and its sections.
+    Early stops (stuck cursor, page ceiling) are reported as incomplete; the
+    500-result default for searches is stated in the UI and README.
+
+**Low and other**
+
+14. The ZIP output selector now opens on the job's mode; local export results
+    survive a refresh.
+15. Form captions are real `<label for>`s (11 controls had no accessible name).
+16. Filenames: byte limits (a 95-character CJK title was 294 bytes), per-value
+    sanitising (a board called "AC/DC" no longer becomes two folders), a hostile
+    pin id can no longer inject path segments, and collision numbering is linear
+    (5,000 identical titles: ~9 s, now well under a second).
+17. Settings gained **Clear collected board data**.
+18. ZIP built in memory (no file picker) is refused above 1,000 files rather than
+    exhausting the tab.
+19. `tools/e2e.mjs` exits non-zero on a fatal error or an incomplete result.
+
+## Found by real-browser testing, not by the review
+
+**The manager was mistaken for the Pinterest tab.** Checks like
+`/pinterest\./.test(tab.url)` searched the *whole URL*, and the manager's own URL
+carries the board it shows in a `?url=` parameter. From a manager opened by the
+popup, "New download…" selected the manager itself and the crawl failed trying to
+inject into an extension page. Four call sites now parse the host
+(`isPinterestUrl`). This pre-dates this round and no unit test would have found
+it; `tools/e2e-manager.mjs` did.
+
+## Disputed
+
+- **"Alternate-URL extension is still open"** — already fixed earlier; the
+  handoff was stale.
+- Codex could not exercise a live signed-in session; neither could the test
+  suite until a signed-in account's secret boards were tried by hand.
+
+## Still open
+
+- **The ledger is rewritten whole on each flush.** Serialising it fixed the lost
+  updates and batching cut the cost, but at tens of thousands of entries a flush
+  is still megabytes. The real fix is an indexed store (IndexedDB).
+- **A manager-built ZIP below 1,000 files without a file picker is still held in
+  memory.** Acceptable at that size; streaming-only would be cleaner.
+- **A board folder nested inside a second folder of the same name**, seen once on
+  one machine, is unexplained. No code path produces it, and it did not recur in
+  testing.
+
+## Test coverage
+
+**503 checks across 19 suites** (from 254). New: the URL allowlist (38), the
+bitset (15), filenames (20), the manager's job binding and export helpers (34),
+the offscreen keepalive (5), accessibility (11), the Pinterest-URL check (12), and
+45 worker scenarios that each reproduce a review finding against the real service
+worker. Plus two real-browser scripts against live Pinterest: `tools/e2e.mjs`
+(crawl and download) and `tools/e2e-manager.mjs` (the stale-manager defect).

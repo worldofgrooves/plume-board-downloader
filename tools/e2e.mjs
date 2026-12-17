@@ -87,6 +87,7 @@ try {
   report.job = res?.job ? {
     status: res.job.status, statusText: res.job.statusText, engine: res.job.engineUsed,
     totals: res.job.totals, errors: (res.job.errors || []).slice(0, 5), error: res.job.error,
+    partial: res.job.partial || [], notes: res.job.notes || [], metadataError: res.job.metadataError || null,
   } : res;
 
   const state = await ext.evaluate(() => chrome.runtime.sendMessage({ type: 'plm:get-state' }));
@@ -136,5 +137,9 @@ try {
 } finally {
   console.log(JSON.stringify(report, null, 1));
   await ctx.close().catch(() => {});
-  process.exit(0);
+  // A fatal error, a crawl error or an unfinished job must not look like success.
+  const bad = report.fatal || report.job?.error || report.job?.status === 'error'
+    || (report.job?.partial || []).length > 0 || report.job?.metadataError
+    || (report.workerErrors || []).length > 0;
+  process.exit(bad ? 1 : 0);
 }

@@ -73,7 +73,7 @@ s1.ts
 #EXT-X-ENDLIST`, 'https://x.test/p.m3u8');
 ok(enc.encrypted, 'encryption detected');
 let refused = false;
-try { await resolvePlaylist('https://x.test/p.m3u8', async () => `#EXTM3U
+try { await resolvePlaylist('https://v1.pinimg.com/videos/mc/hls/a/b/c/p.m3u8', async () => `#EXTM3U
 #EXT-X-KEY:METHOD=AES-128,URI="k.key"
 #EXTINF:4.0,
 s1.ts
@@ -94,6 +94,7 @@ s3.ts
 #EXT-X-ENDLIST`;
 const seen = [];
 const result = await stitchHls(BASE, {
+  allowUrl: () => true,
   fetchText: async (u) => texts[u] ?? (() => { throw new Error('unexpected ' + u); })(),
   fetchBytes: async (u) => { seen.push(u); const n = Number(/s(\d)\.ts/.exec(u)[1]); return new Uint8Array([0x47, n, n, n]); },
 });
@@ -108,9 +109,70 @@ ok(isHlsUrl('https://x/a.m3u8') && isHlsUrl('https://x/a.m3u8?t=1'), 'detects .m
 ok(!isHlsUrl('https://x/a.mp4'), 'ignores mp4');
 let aborted = false;
 try {
-  await stitchHls(BASE, { fetchText: async (u) => texts[u], fetchBytes: async () => new Uint8Array(1), shouldAbort: () => true });
+  await stitchHls(BASE, { allowUrl: () => true, fetchText: async (u) => texts[u], fetchBytes: async () => new Uint8Array(1), shouldAbort: () => true });
 } catch (e) { aborted = /cancelled/i.test(e.message); }
 ok(aborted, 'honours cancellation');
+
+console.log('\n-- HTTP errors must fail the stitch, not become the video --');
+{
+  // Regression: the default byte fetcher never checked response.ok, so a 403
+  // error page ("denied") was concatenated into a "successful" stitched file,
+  // saved, and — worse — written to the ledger so it was never retried.
+  const realFetch = globalThis.fetch;
+  const PL = 'https://v1.pinimg.com/videos/mc/hls/aa/bb/cc/clip.m3u8';
+  const MEDIA = '#EXTM3U\n#EXTINF:4.0,\ns1.ts\n#EXTINF:4.0,\ns2.ts\n#EXT-X-ENDLIST';
+  const mkFetch = (segResponse) => async (u) => {
+    if (u === PL) return { ok: true, status: 200, async text() { return MEDIA; } };
+    return segResponse(u);
+  };
+  const TS = (n) => new Uint8Array([0x47, n, n, n]);
+
+  globalThis.fetch = mkFetch(() => ({ ok: false, status: 403, async arrayBuffer() { return new TextEncoder().encode('denied').buffer; } }));
+  let err = null;
+  try { await stitchHls(PL); } catch (e) { err = e; }
+  ok(err && /403/.test(err.message), 'a 403 on a segment rejects with the status', err?.message);
+
+  globalThis.fetch = async () => ({ ok: false, status: 404, async text() { return 'nope'; } });
+  err = null;
+  try { await stitchHls(PL); } catch (e) { err = e; }
+  ok(err && /404/.test(err.message), 'a 404 on the playlist itself rejects', err?.message);
+
+  globalThis.fetch = mkFetch((u) => ({ ok: true, status: 200, async arrayBuffer() { return TS(1).buffer; } }));
+  const good = await stitchHls(PL);
+  ok(good.bytes.length === 8 && good.bytes[0] === 0x47, 'genuine segments still stitch', String(good.bytes.length));
+
+  // A 200 whose body is an HTML error page is also not a TS segment.
+  globalThis.fetch = mkFetch(() => ({ ok: true, status: 200, async arrayBuffer() { return new TextEncoder().encode('<html>blocked</html>').buffer; } }));
+  err = null;
+  try { await stitchHls(PL); } catch (e) { err = e; }
+  ok(err && /not.*(video|transport)|invalid|sync/i.test(err.message), 'a 200 with an HTML body is rejected as not video', err?.message);
+
+  // Empty segment.
+  globalThis.fetch = mkFetch(() => ({ ok: true, status: 200, async arrayBuffer() { return new ArrayBuffer(0); } }));
+  err = null;
+  try { await stitchHls(PL); } catch (e) { err = e; }
+  ok(err && /empty/i.test(err.message), 'an empty segment is rejected', err?.message);
+  globalThis.fetch = realFetch;
+}
+
+console.log('\n-- playlists may not point the stitcher off Pinterest --');
+{
+  const PL = 'https://v1.pinimg.com/videos/mc/hls/aa/bb/cc/clip.m3u8';
+  const fetched = [];
+  let err = null;
+  try {
+    await stitchHls(PL, {
+      fetchText: async () => '#EXTM3U\n#EXTINF:4,\nhttps://evil.example/s1.ts\n#EXT-X-ENDLIST',
+      fetchBytes: async (u) => { fetched.push(u); return new Uint8Array([0x47]); },
+    });
+  } catch (e) { err = e; }
+  ok(err && /not allowed/i.test(err.message), 'an off-host segment is refused', err?.message);
+  ok(fetched.length === 0, 'and never fetched', JSON.stringify(fetched));
+
+  err = null;
+  try { await stitchHls('https://evil.example/p.m3u8', { fetchText: async () => '', fetchBytes: async () => new Uint8Array(1) }); } catch (e) { err = e; }
+  ok(err && /not allowed/i.test(err.message), 'an off-host playlist URL is refused up front', err?.message);
+}
 
 console.log(`\n${pass} passed, ${fail} failed\n`);
 process.exit(fail ? 1 : 0);

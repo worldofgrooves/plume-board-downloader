@@ -36,7 +36,7 @@ function makeChrome({ onDownload }) {
 }
 
 const assets = (n, alts = []) => Array.from({ length: n }, (_, i) => ({
-  pinId: String(i), path: `f/${i}.jpg`, url: `https://x/${i}.jpg`, altUrls: alts,
+  pinId: String(i), path: `f/${i}.jpg`, url: `https://i.pinimg.com/originals/aa/bb/cc/${i}.jpg`, altUrls: alts,
 }));
 
 const withTimeout = (p, ms, label) => Promise.race([
@@ -71,7 +71,7 @@ console.log('\n-- 2. alt-URL fallback rescues a 404 --');
     return 'complete';
   }});
   try {
-    const r = await scenario('alt', c, assets(3, ['https://x/alt.png']), (q) => withTimeout(q.start(), 1500, 'alt-url'));
+    const r = await scenario('alt', c, assets(3, ['https://i.pinimg.com/originals/aa/bb/cc/alt.png']), (q) => withTimeout(q.start(), 1500, 'alt-url'));
     ok(r.completed === 3 && r.failed === 0, 'failure retried on the alternate URL', JSON.stringify(r));
   } catch (e) { ok(false, 'alt-url fallback', e.message); }
 }
@@ -131,7 +131,7 @@ console.log('\n-- 7. cancel while a download is failing non-transiently --');
   globalThis.chrome = c;
   const q = new DownloadQueue({ concurrency: 2, watchdogMs: 0 });
   c.downloads.onChanged.addListener((d) => q.handleChange(d));
-  q.add([{ pinId: '1', path: 'a.jpg', url: 'https://x/a.jpg', altUrls: ['https://x/a.png', 'https://x/a.gif'] }]);
+  q.add([{ pinId: '1', path: 'a.jpg', url: 'https://i.pinimg.com/originals/a/b/c/a.jpg', altUrls: ['https://i.pinimg.com/originals/a/b/c/a.png', 'https://i.pinimg.com/originals/a/b/c/a.gif'] }]);
   const p = q.start();
   await new Promise((r) => setTimeout(r, 10));
   q.cancel();
@@ -163,6 +163,56 @@ console.log('\n-- 8. probing picks the first URL that exists and fixes the exten
   const a = { ext: 'jpg', path: 'X/1. A.jpg' };
   syncExtension(a, 'https://i.pinimg.com/1200x/a/b/c/h.jpg');
   ok(a.path === 'X/1. A.jpg', 'same extension leaves the path alone');
+}
+
+console.log('\n-- 9. cancel while a URL probe is outstanding must not start the download --');
+{
+  // Regression: the queue counted a probing task as `starting`, but cancel()
+  // only visits registered download ids. When the probe resolved, #begin went
+  // on to call chrome.downloads.download() — a cancelled queue started a file.
+  const asked = [];
+  const c = makeChrome({ onDownload: (o) => { asked.push(o.url); return 'complete'; } });
+  globalThis.chrome = c;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const q = new DownloadQueue({ concurrency: 1, watchdogMs: 0, probe: async () => { await gate; return true; } });
+  c.downloads.onChanged.addListener((d) => q.handleChange(d));
+  q.add([{ pinId: '1', path: 'B/001. A.jpg', ext: 'jpg', verify: true,
+    url: 'https://i.pinimg.com/originals/a/b/c/a.jpg', altUrls: [] }]);
+  const p = q.start();
+  await new Promise((r) => setTimeout(r, 15));     // task is now waiting on the probe
+  q.cancel();
+  release();                                       // probe answers AFTER the cancel
+  let r;
+  try { r = await withTimeout(p, 800, 'drain after cancel-during-probe'); } catch (e) { r = { hang: e.message }; }
+  ok(!r.hang, 'the queue still drains', r.hang);
+  ok(asked.length === 0, 'no download is started after cancel', JSON.stringify(asked));
+  ok(!r.hang && r.completed === 0, 'nothing is counted as completed', JSON.stringify(r));
+}
+
+console.log('\n-- 10. a download that registers after cancel is cancelled straight away --');
+{
+  const cancelled = [];
+  const ls = [];
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  globalThis.chrome = { downloads: {
+    onChanged: { addListener: (f) => ls.push(f) },
+    async download() { await gate; return 77; },      // resolves only after cancel()
+    async cancel(id) { cancelled.push(id); setTimeout(() => ls.forEach((f) => f({ id, state: { current: 'interrupted' }, error: { current: 'USER_CANCELED' } })), 0); },
+    async search() { return [{ state: 'in_progress' }]; },
+  } };
+  const q = new DownloadQueue({ concurrency: 1, watchdogMs: 0 });
+  ls.push((d) => q.handleChange(d));
+  q.add([{ pinId: '1', path: 'B/001. A.jpg', ext: 'jpg', url: 'https://i.pinimg.com/originals/a/b/c/a.jpg', altUrls: [] }]);
+  const p = q.start();
+  await new Promise((r) => setTimeout(r, 15));
+  q.cancel();                                       // download() is mid-flight, id unknown yet
+  release();
+  let r;
+  try { r = await withTimeout(p, 800, 'drain'); } catch (e) { r = { hang: e.message }; }
+  ok(!r.hang, 'drains', r.hang);
+  ok(cancelled.includes(77), 'the late-registered download id is cancelled', JSON.stringify(cancelled));
 }
 
 console.log(`\n${pass} passed, ${fail} failed\n`);

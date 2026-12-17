@@ -59,16 +59,30 @@ export function pruneLedger(ledger, max = MAX_ENTRIES, pruneTo = PRUNE_TO) {
   return next;
 }
 
-/** Mark assets as saved. Call once per run, not per file. */
-export async function recordCompleted(assets) {
-  if (!assets?.length) return;
-  const ledger = await loadLedger();
-  const now = Date.now();
-  for (const a of assets) {
-    const sig = mediaSignature(a.url);
-    if (sig) ledger[sig] = now;
-  }
-  await saveLedger(pruneLedger(ledger));
+let writeChain = Promise.resolve();
+
+/**
+ * Mark assets as saved.
+ *
+ * Serialised: each call is load -> add -> save, so two overlapping calls both
+ * read the same snapshot and the second save erased the first's additions
+ * (reproduced: two concurrent calls kept one record). Chaining them makes each
+ * start from the previous one's result.
+ */
+export function recordCompleted(assets) {
+  if (!assets?.length) return Promise.resolve();
+  const run = writeChain.then(async () => {
+    const ledger = await loadLedger();
+    const now = Date.now();
+    for (const a of assets) {
+      const sig = mediaSignature(a.url);
+      if (sig) ledger[sig] = now;
+    }
+    await saveLedger(pruneLedger(ledger));
+  });
+  // A failed write must not wedge every later one; the caller still sees the error.
+  writeChain = run.catch(() => {});
+  return run;
 }
 
 /**

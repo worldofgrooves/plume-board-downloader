@@ -31,15 +31,19 @@ function isoDate(value) {
  * Unknown tokens are left intact so typos are visible rather than silent.
  */
 export function renderTemplate(template, asset, { index = 1, padWidth = 3 } = {}) {
+  // Each substituted value is sanitised on its own, BEFORE it meets the template.
+  // Splitting on "/" after substitution is what turned a board called "AC/DC"
+  // into two folders, and let a hostile value inject path segments.
+  const clean = (v) => sanitizeSegment(v, { maxLength: 100, fallback: '' });
   const map = {
     '{index}': pad(index, padWidth),
     '{n}': String(index),
-    '{title}': asset.title || '',
-    '{board}': asset.boardName || '',
-    '{section}': asset.sectionName || '',
-    '{pinId}': asset.pinId || '',
-    '{pinner}': asset.pinner || '',
-    '{domain}': asset.domain || '',
+    '{title}': clean(asset.title),
+    '{board}': clean(asset.boardName),
+    '{section}': clean(asset.sectionName),
+    '{pinId}': String(asset.pinId || '').replace(/[^\w-]/g, ''),
+    '{pinner}': clean(asset.pinner),
+    '{domain}': clean(asset.domain),
     '{date}': isoDate(asset.createdAt),
     '{width}': asset.width ? String(asset.width) : '',
     '{height}': asset.height ? String(asset.height) : '',
@@ -49,6 +53,14 @@ export function renderTemplate(template, asset, { index = 1, padWidth = 3 } = {}
   };
   return template.replace(/\{[a-z]+\}/gi, (tok) => (tok in map ? map[tok] : tok));
 }
+
+/** The sanitised folder segments a download root expands to (empty root -> none). */
+export function rootSegments(rootFolder) {
+  return String(rootFolder || '').split('/')
+    .map((piece) => sanitizeSegment(piece, { maxLength: 60, fallback: '' }))
+    .filter(Boolean);
+}
+export const rootSegmentCount = (rootFolder) => rootSegments(rootFolder).length;
 
 /**
  * Build the full download path for one asset.
@@ -89,7 +101,7 @@ export function buildPath(asset, {
 
   // Leave room for the extension inside the 255-byte per-segment budget.
   let base = sanitizeSegment(name, { maxLength: 100, fallback: '' });
-  if (!base) base = `${fallbackName}-${asset.pinId || shortHash(asset.url || String(index))}`;
+  if (!base) base = `${fallbackName}-${String(asset.pinId || '').replace(/[^\w-]/g, '') || shortHash(asset.url || String(index))}`;
 
   const ext = (asset.ext || 'jpg').replace(/[^a-z0-9]/gi, '').toLowerCase() || 'jpg';
   segments.push(`${base}.${ext}`);
@@ -104,15 +116,20 @@ export function buildPath(asset, {
  */
 export function assignPaths(assets, options = {}) {
   const used = new Set();
+  // Next suffix to try for each colliding name. Restarting the search at 2 for
+  // every asset made N identical titles cost O(N^2): 5,000 took ~9 seconds.
+  const nextSuffix = new Map();
   return assets.map((asset, i) => {
     let path = buildPath(asset, { ...options, index: i + 1 });
     if (used.has(path.toLowerCase())) {
       const dot = path.lastIndexOf('.');
       const stem = dot > 0 ? path.slice(0, dot) : path;
       const ext = dot > 0 ? path.slice(dot) : '';
-      let suffix = 2;
+      const key = path.toLowerCase();
+      let suffix = nextSuffix.get(key) || 2;
       let candidate = `${stem} (${suffix})${ext}`;
       while (used.has(candidate.toLowerCase())) candidate = `${stem} (${++suffix})${ext}`;
+      nextSuffix.set(key, suffix + 1);
       path = candidate;
     }
     used.add(path.toLowerCase());

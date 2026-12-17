@@ -5,6 +5,7 @@
 // fallback share this shape so everything downstream is source-agnostic.
 
 import { shortHash } from './util.js';
+import { isAllowedMediaUrl, safeUrlList } from './media-url.js';
 
 /**
  * Rewrite a pinimg URL to a given size segment.
@@ -171,6 +172,12 @@ function baseRecord(pin, ctx) {
   };
 }
 
+/** A thumbnail URL, or '' if it is not a safe media URL (the grid loads it as an <img>). */
+function safeThumb(url) {
+  const sized = toSizedUrl(url, '474x');
+  return isAllowedMediaUrl(sized) ? sized : '';
+}
+
 /**
  * Convert one raw API pin into 0..n asset records.
  * `ctx` supplies board/section naming that the pin itself may not carry.
@@ -181,22 +188,25 @@ export function normalizePin(pin, ctx = {}) {
   const out = [];
 
   const pushImage = (plan, { part = null, kind = 'image' } = {}) => {
-    if (!plan?.url) return;
+    // Page data is untrusted: only Pinterest's CDN, over https, and only media
+    // file types may become an asset. Anything else is dropped here, and the
+    // download queue checks again right before it calls chrome.downloads.
+    if (!plan?.url || !isAllowedMediaUrl(plan.url)) return;
     out.push({
       ...base, kind,
       url: plan.url,
-      altUrls: plan.alts || [],
+      altUrls: safeUrlList(plan.alts),
       ext: extFromUrl(plan.url, 'jpg'),
       width: plan.width || 0,
       height: plan.height || 0,
-      thumbUrl: toSizedUrl(plan.url, '474x'),
+      thumbUrl: safeThumb(plan.url),
       verify: !!plan.verify,
       part,
     });
   };
 
   const pushVideo = (vid, { part = null, thumb = '' } = {}) => {
-    if (!vid?.url) return;
+    if (!vid?.url || !isAllowedMediaUrl(vid.url)) return;
     // An HLS URL is a playlist, not a file. It gets stitched into a .ts before
     // saving, so record that extension rather than 'm3u8'.
     out.push({
@@ -205,7 +215,7 @@ export function normalizePin(pin, ctx = {}) {
       width: Number(vid.width) || 0,
       height: Number(vid.height) || 0,
       durationMs: Number(vid.duration) || 0,
-      thumbUrl: toSizedUrl(thumb || vid.thumbnail || '', '474x'),
+      thumbUrl: safeThumb(thumb || vid.thumbnail || ''),
       isHls: !!vid.isHls,
       part,
     });
@@ -253,8 +263,10 @@ export function normalizePin(pin, ctx = {}) {
 
 /** Normalise a record scraped from the DOM (fallback engine). */
 export function normalizeHarvested(item, ctx = {}) {
-  if (!item?.url) return [];
+  // The DOM is page-controlled. Check the parsed host, not a substring.
+  if (!item?.url || !isAllowedMediaUrl(item.url)) return [];
   const url = toOriginalUrl(item.url);
+  if (!isAllowedMediaUrl(url)) return [];
   const id = String(item.pinId || '');
   // Harvested from the DOM we only have a thumbnail, so /originals/ is a guess.
   // Fall back through the declared size ladder before giving up.
@@ -263,11 +275,11 @@ export function normalizeHarvested(item, ctx = {}) {
     .filter((u) => u !== url);
   return [{
     ...baseRecord({ id, title: item.title, description: item.description, auto_alt_text: item.alt }, ctx),
-    kind: 'image', url, altUrls: [...originalVariants(url), ...sizeFallbacks],
+    kind: 'image', url, altUrls: safeUrlList([...originalVariants(url), ...sizeFallbacks]),
     ext: extFromUrl(url, 'jpg'),
     width: Number(item.width) || 0,
     height: Number(item.height) || 0,
-    thumbUrl: item.url, part: null,
+    thumbUrl: safeThumb(item.url), part: null,
   }];
 }
 
@@ -294,6 +306,29 @@ export function dedupeAssets(assets) {
     const copy = { ...a };
     byKey.set(key, copy);
     out.push(copy);
+  }
+  return out;
+}
+
+/**
+ * Keep every asset belonging to the first `maxPins` PINS, in order.
+ *
+ * A pin limit means pins. One carousel or idea pin expands into several files,
+ * so slicing the expanded list at N cut the first pin's own images in half and
+ * dropped later pins entirely. Assets with no pin id (DOM-harvested) each count
+ * as one pin.
+ */
+export function limitPins(assets, maxPins) {
+  if (!(maxPins > 0)) return assets;
+  const kept = new Set();
+  const out = [];
+  let anonymous = 0;
+  for (const a of assets) {
+    const key = a.pinId ? `p:${a.pinId}` : `a:${anonymous++}`;
+    if (kept.has(key)) { out.push(a); continue; }
+    if (kept.size >= maxPins) continue;
+    kept.add(key);
+    out.push(a);
   }
   return out;
 }

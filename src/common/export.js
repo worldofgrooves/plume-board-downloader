@@ -35,3 +35,19 @@ export function toJson(rows) {
     pins: rows,
   }, null, 2);
 }
+
+/**
+ * One manifest row for an asset. Prefers the URL that actually served the file
+ * and the path it was actually saved to, so a row can never describe a file
+ * that was fetched from somewhere else or renamed on the way.
+ */
+export function manifestRow(a) {
+  return {
+    index: a.index, pinId: a.pinId, title: a.title, description: a.description,
+    link: a.link, pinUrl: a.pinUrl, board: a.boardName, section: a.sectionName,
+    kind: a.kind, width: a.width, height: a.height,
+    url: a.servedUrl || a.url, file: a.path,
+    createdAt: a.createdAt, repins: a.repinCount, dominantColor: a.dominantColor,
+    pinner: a.pinner, altText: a.altText,
+  };
+}

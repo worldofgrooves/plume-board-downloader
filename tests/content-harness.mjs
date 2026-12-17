@@ -3,8 +3,15 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-export function loadContentScript({ pins, sections = [], boards = [], failResources = new Set(), pageHtml = {} }) {
+export function loadContentScript({
+  pins, sections = [], boards = [], failResources = new Set(), pageHtml = {},
+  failAfter = {},                 // { BoardFeed: 1 } -> first call succeeds, later calls 403
+  pageImages = [],                // fake <img> elements the DOM engine can see
+  pathname = '/denver/moodboard/',
+  declaredPinCount = null,        // what Pinterest CLAIMS the board holds (defaults to the real count)
+}) {
   const calls = [];
+  const callCounts = {};
   const messages = [];
   let onConnectHandler = null;
   const listeners = [];
@@ -20,7 +27,7 @@ export function loadContentScript({ pins, sections = [], boards = [], failResour
   const doc = {
     getElementById: (id) => (id === '__PWS_DATA__' ? { textContent: PWS } : null),
     querySelector: (sel) => (pageHtml[sel] ? el(pageHtml[sel]) : null),
-    querySelectorAll: () => [],
+    querySelectorAll: () => pageImages,
     title: pageHtml.title || 'Board | Pinterest',
     addEventListener: () => {},
     documentElement: { scrollHeight: 2000 },
@@ -42,10 +49,10 @@ export function loadContentScript({ pins, sections = [], boards = [], failResour
     console,
     setTimeout: (fn) => fn(),           // collapse pacing delays
     clearTimeout: () => {},
-    Promise, JSON, Math, Date, Number, String, Array, Object, Error, RegExp, Set, Map,
+    Promise, JSON, Math, Date, Number, String, Array, Object, Error, RegExp, Set, Map, URL,
     document: doc,
-    location: { pathname: '/denver/moodboard/', search: '', href: 'https://www.pinterest.com/denver/moodboard/' },
-    window: { scrollBy: () => {}, innerHeight: 900, addEventListener: () => {} },
+    location: { pathname, search: '', href: `https://www.pinterest.com${pathname}` },
+    window: { scrollBy: () => {}, scrollTo: () => {}, innerHeight: 900, addEventListener: () => {} },
     async fetch(url) {
       const m = /\/resource\/(\w+)Resource\/get\//.exec(url);
       const resource = m ? m[1] : '?';
@@ -53,12 +60,15 @@ export function loadContentScript({ pins, sections = [], boards = [], failResour
       const opts = data.options || {};
       calls.push({ resource, options: opts });
 
-      if (failResources.has(resource)) {
+      callCounts[resource] = (callCounts[resource] || 0) + 1;
+      const failsNow = failResources.has(resource)
+        || (resource in failAfter && callCounts[resource] > failAfter[resource]);
+      if (failsNow) {
         return { ok: false, status: 403, headers: { get: () => null }, async text() { return 'denied'; } };
       }
       let rr;
       if (resource === 'Board') {
-        rr = { data: { id: 'B1', name: 'Moodboard', url: '/denver/moodboard/', pin_count: (pins.board || []).length, section_count: sections.length } };
+        rr = { data: { id: 'B1', name: 'Moodboard', url: '/denver/moodboard/', pin_count: declaredPinCount ?? (pins.board || []).length, section_count: sections.length } };
       } else if (resource === 'BoardSections') {
         rr = { data: sections };
       } else if (resource === 'Boards') {

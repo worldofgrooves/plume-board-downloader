@@ -24,6 +24,22 @@ export function isPinterestHost(hostname = '') {
 }
 
 /**
+ * Is this URL a page ON Pinterest? Looks at the parsed host, never at the whole
+ * string: the manager page's own URL carries the board it is showing in a
+ * ?url=…pinterest.com… parameter, and a substring test took the manager for a
+ * Pinterest tab (the worker then tried to inject the crawler into it).
+ */
+export function isPinterestUrl(url) {
+  if (typeof url !== 'string' || !url) return false;
+  try {
+    const u = new URL(url);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && isPinterestHost(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Parse a Pinterest URL into `{ kind, ...identifiers, label }`.
  * Returns kind UNKNOWN (never throws) for anything unrecognised.
  */

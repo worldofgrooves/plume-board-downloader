@@ -11,6 +11,14 @@ const suites = [
   ['pagination', 'node tests/pagination.test.mjs'],
   ['download queue', 'node tests/download-queue.test.mjs'],
   ['worker end-to-end', 'node tests/worker-e2e.test.mjs'],
+  ['media url', 'node tests/media-url.test.mjs'],
+  ['bitset', 'node tests/bitset.test.mjs'],
+  ['filename', 'node tests/filename.test.mjs'],
+  ['manager logic', 'node tests/manager-logic.test.mjs'],
+  ['offscreen', 'node tests/offscreen.test.mjs'],
+  ['worker review scenarios', 'node tests/worker-review.test.mjs'],
+  ['accessibility (static)', 'node tests/a11y-static.test.mjs'],
+  ['pinterest url check', 'node tests/pinterest-url.test.mjs'],
   ['zip writer', 'node tests/zip.test.mjs'],
 ];
 let failed = 0;
